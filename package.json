@@ -1,0 +1,23 @@
+{
+  "name": "company-os",
+  "version": "1.0.0",
+  "description": "Company OS – Kunden, Angebote, Rechnungen und Automatisierungen für kleine Firmen",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "admin": "node src/cli.js",
+    "test": "node --test test/*.test.js"
+  },
+  "author": "",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "express": "^4.21.2",
+    "nodemailer": "^6.9.16",
+    "pg": "^8.13.1",
+    "qrcode": "^1.5.4"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  }
+}

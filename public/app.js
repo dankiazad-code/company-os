@@ -1,0 +1,780 @@
+(function () {
+"use strict";
+/* Company OS – Oberfläche. Alle Daten kommen vom Server; nichts wird im Browser gespeichert. */
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const eur = n => (+n || 0).toLocaleString("de-DE", { style: "currency", currency: "EUR", maximumFractionDigits: 0 });
+const eur2 = n => (+n || 0).toLocaleString("de-DE", { style: "currency", currency: "EUR" });
+const DAY = 864e5;
+const D = s => new Date(s);
+const fmtD = d => D(d).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+const fmtDs = d => D(d).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
+const fmtT = d => D(d).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+const WD = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+const now = () => new Date();
+const daysSince = d => Math.floor((now() - D(d)) / DAY);
+
+/* ---------- Server ---------- */
+class ApiError extends Error { constructor(msg, status, data) { super(msg); this.status = status; this.data = data; } }
+async function api(method, path, body) {
+  let r;
+  try {
+    r = await fetch(path, {
+      method, credentials: "same-origin",
+      headers: { "X-COS": "1", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (_) { throw new ApiError("Keine Verbindung zum Server. Bitte Internet prüfen.", 0, {}); }
+  let data = {};
+  try { data = await r.json(); } catch (_) {}
+  if (!r.ok) {
+    if (r.status === 401 && path !== "/api/auth/login") { showLogin(); }
+    if (data.mustChangePw) { showPasswordChange(); }
+    throw new ApiError(data.error || "Da ist etwas schiefgelaufen.", r.status, data);
+  }
+  return data;
+}
+
+/* ---------- Zustand ---------- */
+let ME = null;           // { user, companies, companyId, mail }
+let S = null;            // Stand der aktuellen Firma
+let cur = "cockpit";
+let filt = { q: "", stage: "Alle", doc: "Alle" };
+let busy = false;
+
+const isOwner = () => S && (S.role === "owner" || S.role === "admin");
+const cust = id => S.customers.find(c => c.id === id);
+const custName = id => cust(id)?.name || "Gelöschter Kunde";
+const flowOn = id => S.flowsOn[id] !== false;
+const FLOWS = () => S.catalog.flows;
+const PRESETS = () => S.catalog.presets;
+const isOverdue = b => b.type === "Rechnung" && b.status === "offen" && b.due && now() > D(b.due);
+function decisions() {
+  const out = [];
+  S.documents.filter(b => b.type === "Angebot" && b.status === "Entwurf").forEach(b => out.push({ kind: "offer", b }));
+  S.documents.filter(b => b.type === "Rechnung" && b.status === "offen" && daysSince(b.date) >= 28 && !b.second_dun).forEach(b => out.push({ kind: "dun", b }));
+  return out;
+}
+
+/* ---------- Icons, Ansichten ---------- */
+const ic = p => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">${p}</svg>`;
+const I = {
+  cockpit: ic('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
+  kunden: ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.8.7 3 2.5 3.5 5.2"/>'),
+  belege: ic('<path d="M6 2.5h9l4 4V21a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 21z"/><path d="M15 2.5V7h4M9 12h7M9 16h7"/>'),
+  auto: ic('<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'),
+  web: ic('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.6 5.7 3.6 9s-1.1 6.3-3.6 9c-2.5-2.7-3.6-5.7-3.6-9S9.5 5.7 12 3z"/>'),
+  dsgvo: ic('<path d="M12 2.5 4 5.5v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10v-6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/>'),
+  team: ic('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-3.6 3.8-5.5 7-5.5s6 1.9 7 5.5"/>'),
+  set: ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
+  konto: ic('<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>'),
+  admin: ic('<path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6"/>'),
+};
+function views() {
+  const v = [
+    { id: "cockpit", t: "Cockpit", sub: "Alles Wichtige auf einen Blick", ic: I.cockpit },
+    { id: "kunden", t: "Kunden & Anfragen", sub: "Einmal erfasst, überall verfügbar", ic: I.kunden },
+    { id: "belege", t: "Angebote & Rechnungen", sub: "Vom Angebot bis zum Geldeingang", ic: I.belege },
+    { id: "automatik", t: "Automatisierungen", sub: "Was ohne dich passiert, und der Postausgang", ic: I.auto },
+    { id: "website", t: "Website-Formular", sub: "Anfragen von der Website landen direkt hier", ic: I.web },
+    { id: "datenschutz", t: "Datenschutz", sub: "Auskunft, Löschung, Protokoll", ic: I.dsgvo },
+    { sep: true },
+    { id: "team", t: "Team & Zugänge", sub: "Wer sich anmelden darf", ic: I.team },
+  ];
+  if (isOwner()) v.push({ id: "einstellungen", t: "Firma & Preise", sub: "Firmendaten, Rechnungsangaben, Leistungen", ic: I.set });
+  v.push({ id: "konto", t: "Mein Zugang", sub: "Passwort und Zwei-Faktor-Anmeldung", ic: I.konto });
+  if (ME?.user.isAdmin) v.push({ id: "admin", t: "Administration", sub: "Firmen und Inhaber-Zugänge anlegen", ic: I.admin });
+  return v;
+}
+const stageLabel = s => ({ Lead: "Anfrage", Angebot: "Angebot", Auftrag: "Auftrag", Kunde: "Kunde" }[s] || s);
+const stagePill = s => `<span class="pill ${s === "Lead" ? "blue" : s === "Angebot" ? "warn" : s === "Auftrag" ? "" : "green"}">${stageLabel(s)}</span>`;
+function docPill(b) {
+  if (b.status === "Entwurf") return `<span class="pill blue">Wartet auf Freigabe</span>`;
+  if (isOverdue(b)) return `<span class="pill crit">Überfällig ${daysSince(b.due)} T${b.second_dun ? " · 2. Mahnung" : b.reminded ? " · erinnert" : ""}</span>`;
+  const m = { abgelehnt: "crit", gesendet: "warn", angenommen: "green", bezahlt: "green", offen: "", "in Arbeit": "", erledigt: "green", storniert: "crit" };
+  return `<span class="pill ${m[b.status] || ""}">${esc(b.status[0].toUpperCase() + b.status.slice(1))}</span>`;
+}
+function docAction(b) {
+  const x = [];
+  if (b.type === "Angebot" && b.status === "Entwurf") x.push(`<button class="btn small primary" data-act="release" data-id="${b.id}" type="button">Freigeben</button>`);
+  if (b.type === "Angebot" && b.status === "gesendet") x.push(`<button class="btn small" data-act="accept" data-id="${b.id}" type="button">Angenommen</button>`, `<button class="btn small" data-act="decline" data-id="${b.id}" type="button">Abgelehnt</button>`);
+  if (b.type === "Auftrag" && b.status === "in Arbeit") x.push(`<button class="btn small" data-act="finish" data-id="${b.id}" type="button">Erledigt</button>`);
+  if (b.type === "Rechnung" && b.status === "offen") x.push(`<button class="btn small" data-act="pay" data-id="${b.id}" type="button">Zahlung buchen</button>`);
+  x.push(`<a class="btn small" href="/doc/${b.id}" target="_blank" rel="noopener">Ansehen</a>`);
+  return x.join(" ");
+}
+
+/* ---------- Cockpit ---------- */
+function banner() {
+  const out = [];
+  if (S.company.is_demo) out.push(`<div class="banner"><b>Beispielfirma:</b> Alle Daten sind erfunden. E-Mails werden hier nie verschickt.</div>`);
+  if (!S.company.setup_done && isOwner()) out.push(`<div class="banner"><b>Noch nicht eingerichtet.</b> Firmendaten, Branche und Preise dauern etwa fünf Minuten. <button class="btn small primary" type="button" data-wizard>Einrichtung starten</button></div>`);
+  return out.join("");
+}
+function guide() {
+  const d = S.documents;
+  const has = {
+    firma: S.company.setup_done, svc: S.services.length > 0, kunde: S.customers.length > 0,
+    angebot: d.some(b => b.type === "Angebot" && b.status !== "Entwurf"), auftrag: d.some(b => b.type === "Auftrag"),
+    rechnung: d.some(b => b.type === "Rechnung"), bezahlt: d.some(b => b.status === "bezahlt"),
+  };
+  const steps = [
+    ["firma", "Firma einrichten", "„Einrichtung starten“ oben"],
+    ["svc", "Leistungen und Preise", "Teil der Einrichtung"],
+    ["kunde", "Ersten Kunden anlegen", "„+ Neuer Kunde“ mit gewünschter Leistung"],
+    ["angebot", "Angebot freigeben", "Das System hat einen Entwurf vorbereitet"],
+    ["auftrag", "Angebot annehmen", "Der Auftrag entsteht automatisch"],
+    ["rechnung", "Auftrag erledigen", "Die Rechnung entsteht automatisch"],
+    ["bezahlt", "Zahlung buchen", "Umsatz und Dankes-E-Mail laufen automatisch"],
+  ];
+  if (steps.every(([k]) => has[k])) return "";
+  return `<div class="card"><h2>Erste Schritte</h2><p class="hint">Einmal durchklicken, dann siehst du, was das System alleine erledigt</p><ol class="guide">${steps.map(([k, t, dd], i) => `<li class="${has[k] ? "done" : ""}"><span class="s">${has[k] ? "✓" : i + 1}</span><div><b>${t}</b><span>${dd}</span></div></li>`).join("")}</ol></div>`;
+}
+function vCockpit() {
+  const docs = S.documents;
+  const open = docs.filter(b => b.type === "Rechnung" && b.status === "offen");
+  const overdue = open.filter(isOverdue);
+  const n = now(), mStart = new Date(n.getFullYear(), n.getMonth(), 1), pStart = new Date(n.getFullYear(), n.getMonth() - 1, 1);
+  const paid = docs.filter(b => b.type === "Rechnung" && b.status === "bezahlt" && b.paid_at);
+  const m = paid.filter(b => D(b.paid_at) >= mStart).reduce((a, b) => a + b.amount, 0);
+  const prev = paid.filter(b => D(b.paid_at) >= pStart && D(b.paid_at) < mStart).reduce((a, b) => a + b.amount, 0);
+  const leads30 = S.customers.filter(c => daysSince(c.created_at) <= 30).length;
+  const offers = docs.filter(b => b.type === "Angebot" && ["gesendet", "angenommen", "abgelehnt"].includes(b.status));
+  const won = offers.filter(b => b.status === "angenommen").length;
+  const dec = decisions();
+  return `${banner()}${guide()}
+  <div class="grid k4">
+    <div class="card kpi"><div class="label">Umsatz ${n.toLocaleDateString("de-DE", { month: "long" })} (netto)</div><div class="val num">${eur(m)}</div><div class="delta">Vormonat ${eur(prev)}</div></div>
+    <div class="card kpi"><div class="label">Offene Rechnungen</div><div class="val num">${eur(open.reduce((a, b) => a + b.gross, 0))}</div><div class="delta ${overdue.length ? "bad" : ""}">${open.length} offen, ${overdue.length} überfällig</div></div>
+    <div class="card kpi"><div class="label">Neue Anfragen, 30 Tage</div><div class="val num">${leads30}</div><div class="delta up">${S.customers.length} Kunden insgesamt</div></div>
+    <div class="card kpi"><div class="label">Abschlussquote</div><div class="val num">${offers.length ? Math.round(won / offers.length * 100) + " %" : "–"}</div><div class="delta">${won} von ${offers.length} Angeboten angenommen</div></div>
+  </div>
+  <div class="grid c21">
+    <div class="card chart"><h2>Umsatz der letzten 12 Monate</h2><p class="hint">Bezahlte Rechnungen nach Zahlungsmonat, netto</p>${paid.length ? revChart(paid) : `<div class="empty">Sobald die erste Rechnung bezahlt ist, erscheint hier der Umsatzverlauf.</div>`}</div>
+    <div class="card"><h2>Braucht deine Entscheidung</h2><p class="hint">Alles andere erledigt das System</p>
+      <div class="decide">${dec.length ? dec.slice(0, 4).map(x => x.kind === "offer"
+        ? `<div class="item"><div class="grow"><b>Angebot ${esc(x.b.no)} freigeben</b><span>${esc(custName(x.b.customer_id))} · ${esc(x.b.service)} · ${eur(x.b.gross)}</span></div><button class="btn small primary" data-act="release" data-id="${x.b.id}" type="button">Freigeben</button></div>`
+        : `<div class="item"><div class="grow"><b>2. Mahnung für ${esc(x.b.no)}?</b><span>${esc(custName(x.b.customer_id))} · ${eur(x.b.gross)} · ${daysSince(x.b.date)} Tage offen</span></div><button class="btn small" data-act="dun" data-id="${x.b.id}" type="button">Freigeben</button></div>`).join("") + (dec.length > 4 ? `<span class="muted" style="font-size:12.5px">und ${dec.length - 4} weitere unter Angebote & Rechnungen</span>` : "")
+        : `<div class="empty">Nichts zu entscheiden.</div>`}</div></div>
+  </div>
+  <div class="grid c11">
+    <div class="card"><h2>Pipeline</h2><p class="hint">Kunden nach Phase</p>${funnel()}</div>
+    <div class="card"><h2>Zuletzt automatisch erledigt</h2><p class="hint">Live-Protokoll, für alle Nutzer gleich</p>${feed(7)}</div>
+  </div>`;
+}
+function revChart(paid) {
+  const W = 640, H = 230, L = 52, R = 12, T = 18, B = 30, n = now();
+  const months = [...Array(12)].map((_, i) => ({ d: new Date(n.getFullYear(), n.getMonth() - 11 + i, 1), v: 0 }));
+  paid.forEach(b => { const p = D(b.paid_at); const i = (p.getFullYear() - months[0].d.getFullYear()) * 12 + p.getMonth() - months[0].d.getMonth(); if (i >= 0 && i < 12) months[i].v += b.amount; });
+  const max = Math.max(...months.map(x => x.v), 1) * 1.12;
+  const steps = [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000]; const step = steps.find(s => max / s <= 5) || 1e6; const top = Math.ceil(max / step) * step;
+  const y = v => T + (H - T - B) * (1 - v / top), bw = (W - L - R) / 12, MN = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+  const lab = v => v >= 1000 ? (v / 1000).toLocaleString("de-DE") + " T€" : v + " €";
+  let g = ""; for (let v = 0; v <= top; v += step) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--fg-3)">${lab(v)}</text>`;
+  const bars = months.map((m, i) => {
+    const last = i === 11, x = L + i * bw + bw * .18, w = bw * .64;
+    return `<rect x="${x}" y="${y(m.v)}" width="${w}" height="${Math.max(0, y(0) - y(m.v))}" rx="4" fill="${last ? "var(--accent)" : "var(--line-2)"}"><title>${MN[m.d.getMonth()]}: ${eur(m.v)}</title></rect><text x="${x + w / 2}" y="${H - 10}" text-anchor="middle" font-size="11" fill="${last ? "var(--fg)" : "var(--fg-3)"}" font-weight="${last ? 600 : 400}">${MN[m.d.getMonth()]}</text>${last && m.v ? `<text x="${x + w / 2}" y="${y(m.v) - 7}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--fg)">${esc(eur(m.v))}</text>` : ""}`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Umsatz der letzten 12 Monate">${g}${bars}</svg>`;
+}
+function funnel() {
+  const st = ["Lead", "Angebot", "Auftrag", "Kunde"], n = st.map(s => S.customers.filter(c => c.stage === s && !c.anonymized).length), mx = Math.max(...n, 1);
+  if (!S.customers.length) return `<div class="empty">Noch keine Kunden. Lege oben rechts den ersten an.</div>`;
+  return `<div class="funnel">${st.map((s, i) => `<div class="row"><span>${["Anfragen", "Angebote", "Aufträge", "Kunden"][i]}</span><div class="bar"><i style="width:${Math.max(n[i] ? 4 : 0, n[i] / mx * 100)}%;opacity:${1 - i * .18}"></i></div><b class="num" style="text-align:right">${n[i]}</b></div>`).join("")}</div>`;
+}
+function feed(n) {
+  const items = S.log.slice(0, n);
+  if (!items.length) return `<div class="empty">Noch nichts passiert. Leg einen Kunden an und schau hier zu.</div>`;
+  return `<ul class="feed">${items.map(l => `<li><span class="ic ${l.human ? "h" : ""}">${l.human ? esc((l.by || "?")[0].toUpperCase()) : l.flow ? String(l.flow).padStart(2, "0") : "·"}</span><span class="t">${esc(l.text)}<small>${l.human ? esc(l.by ? l.by : "Manuell") : esc(FLOWS().find(f => f.id === l.flow)?.name || "System")}</small></span><time class="num">${WD[D(l.created_at).getDay()]} ${fmtDs(l.created_at)} ${fmtT(l.created_at)}</time></li>`).join("")}</ul>`;
+}
+
+/* ---------- Kunden ---------- */
+function vKunden() {
+  const q = filt.q.toLowerCase();
+  const rows = S.customers.filter(c => (filt.stage === "Alle" || c.stage === filt.stage) && (!q || (c.name + c.contact + c.city + c.no + c.email).toLowerCase().includes(q)));
+  const val = c => S.documents.filter(b => b.customer_id === c.id && b.type === "Rechnung" && b.status !== "storniert").reduce((a, b) => a + b.amount, 0);
+  return `${banner()}<div class="card"><div class="toolbar"><input type="search" id="q" placeholder="Suchen nach Name, Ort, Nummer, E-Mail" value="${esc(filt.q)}" aria-label="Kunden suchen">
+  <div class="tabs">${[["Alle", "Alle"], ["Lead", "Anfragen"], ["Angebot", "Angebote"], ["Auftrag", "Aufträge"], ["Kunde", "Kunden"]].map(([s, l]) => `<button type="button" data-stage="${s}" class="${filt.stage === s ? "on" : ""}">${l}</button>`).join("")}</div>
+  <button class="btn primary" type="button" data-new="kunde">+ Neuer Kunde</button></div>
+  <div class="tbl-wrap"><table><thead><tr><th>Nr.</th><th>Name</th><th>Ansprechpartner</th><th>Ort</th><th>Quelle</th><th>Phase</th><th class="r">Umsatz netto</th></tr></thead><tbody>
+  ${rows.map(c => `<tr class="click" data-cust="${c.id}" tabindex="0"><td class="muted num">${esc(c.no)}</td><td><b style="font-weight:500">${esc(c.name)}</b>${c.anonymized ? ` <span class="pill">Kontaktdaten gelöscht</span>` : ""}</td><td>${esc(c.contact)}</td><td>${esc(c.city)}</td><td class="muted">${esc(c.source)}</td><td>${stagePill(c.stage)}</td><td class="r num">${val(c) ? eur(val(c)) : "–"}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">${S.customers.length ? "Keine Treffer." : "Noch keine Kunden. Klick auf „+ Neuer Kunde“."}</td></tr>`}
+  </tbody></table></div></div>`;
+}
+
+/* ---------- Belege ---------- */
+function vBelege() {
+  const rows = S.documents.filter(b => filt.doc === "Alle" || b.type === filt.doc || (filt.doc === "Offen" && ["offen", "Entwurf", "gesendet", "in Arbeit"].includes(b.status)));
+  const n = now(), mm = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}`;
+  const pm = new Date(n.getFullYear(), n.getMonth() - 1, 1), pmm = `${pm.getFullYear()}-${String(pm.getMonth() + 1).padStart(2, "0")}`;
+  return `${banner()}<div class="card"><div class="toolbar"><div class="tabs">${[["Alle", "Alle"], ["Angebot", "Angebote"], ["Auftrag", "Aufträge"], ["Rechnung", "Rechnungen"], ["Offen", "Offen"]].map(([s, l]) => `<button type="button" data-doc="${s}" class="${filt.doc === s ? "on" : ""}">${l}</button>`).join("")}</div>
+  <div style="flex:1"></div><button class="btn" type="button" data-new="angebot">+ Angebot</button>
+  <a class="btn" href="/api/export/invoices.csv?month=${pmm}" download>Export Vormonat</a><a class="btn" href="/api/export/invoices.csv?month=${mm}" download>Export ${n.toLocaleDateString("de-DE", { month: "long" })}</a></div>
+  <div class="tbl-wrap"><table><thead><tr><th>Beleg</th><th>Kunde</th><th>Leistung</th><th>Datum</th><th class="r">Brutto</th><th>Status</th><th></th></tr></thead><tbody>
+  ${rows.map(b => `<tr><td class="num">${esc(b.no)}</td><td>${esc(custName(b.customer_id))}</td><td class="muted">${esc(b.service)}${b.qty != 1 ? " × " + (+b.qty).toLocaleString("de-DE") : ""}</td><td class="num muted">${fmtD(b.date)}</td><td class="r num">${eur2(b.gross)}</td><td>${docPill(b)}</td><td class="r"><div class="row-actions">${docAction(b)}${docMore(b)}</div></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Belege. Sie entstehen automatisch, sobald du einen Kunden mit Leistung anlegst.</td></tr>`}
+  </tbody></table></div><p class="note">Rechnungen lassen sich nicht löschen (GoBD), nur stornieren. Der Export ist eine CSV-Datei für die Steuerkanzlei. „Ansehen“ öffnet den Beleg zum Drucken oder Speichern als PDF.</p></div>`;
+}
+function docMore(b) {
+  if (b.type === "Angebot" && ["Entwurf", "abgelehnt"].includes(b.status)) return ` <button class="btn small danger" data-act="delete" data-id="${b.id}" type="button">Löschen</button>`;
+  if (b.type === "Rechnung" && b.status === "offen" && isOwner()) return ` <button class="btn small danger" data-act="cancel" data-id="${b.id}" type="button">Stornieren</button>`;
+  return "";
+}
+
+/* ---------- Automatisierungen und Postausgang ---------- */
+function vAuto() {
+  const runs = id => S.log.filter(l => l.flow === id).length;
+  const statusPill = o => ({ gesendet: `<span class="pill green">Gesendet${o.sent_at ? " " + fmtDs(o.sent_at) : ""}</span>`, wartet: `<span class="pill blue">Wird gesendet</span>`, fehler: `<span class="pill crit">Fehler</span>`, ohne_versand: `<span class="pill warn">Nicht versendet</span>` }[o.status]);
+  const mailInfo = S.company.is_demo
+    ? `In der Beispielfirma werden E-Mails nie verschickt. Sie stehen hier im Postausgang, damit man sieht, was rausgehen würde.`
+    : S.mail ? `E-Mails werden automatisch über euren Mailserver verschickt.`
+      : `<b>E-Mail-Versand ist noch nicht eingerichtet.</b> Das System erstellt jede E-Mail trotzdem und legt sie hier ab. Mit „Im Mailprogramm öffnen“ kannst du sie von Hand senden. Sobald der Mailserver eingetragen ist, gehen sie automatisch raus.`;
+  return `${banner()}<div class="grid c21"><div class="card"><h2>Abläufe</h2><p class="hint">Jeder Ablauf reagiert auf Eingaben oder prüft alle 10 Minuten die Fristen. Einzeln schaltbar${isOwner() ? "" : " (nur der Inhaber)"}.</p>
+  ${FLOWS().map(f => `<div class="flow"><span class="no num">${String(f.id).padStart(2, "0")}</span><div><b>${esc(f.name)}</b><span><em style="font-style:normal;color:var(--fg-3)">Wenn</em> ${esc(f.trig)} <em style="font-style:normal;color:var(--fg-3)">dann</em> ${esc(f.act)}</span></div><span class="runs num">${runs(f.id)}×</span><label class="switch"><input type="checkbox" data-flow="${f.id}" ${flowOn(f.id) ? "checked" : ""} ${isOwner() ? "" : "disabled"} aria-label="${esc(f.name)} aktiv"><i></i></label></div>`).join("")}
+  </div>
+  <div class="card"><h2>Protokoll</h2><p class="hint">Jede Aktion mit Zeitpunkt</p>${feed(16)}</div></div>
+  <div class="card"><h2>Postausgang</h2><p class="hint">Alle E-Mails, die das System an Kunden erstellt hat</p>
+  <p class="note" style="margin:0 0 12px">${mailInfo}</p>
+  ${S.outbox.length ? `<div class="tbl-wrap"><table><thead><tr><th>Erstellt</th><th>An</th><th>Betreff</th><th>Status</th><th></th></tr></thead><tbody>
+  ${S.outbox.map(o => `<tr class="click" data-mail="${o.id}" tabindex="0"><td class="num muted">${fmtDs(o.created_at)} ${fmtT(o.created_at)}</td><td>${esc(o.to_addr)}</td><td>${esc(o.subject)}</td><td>${statusPill(o)}</td><td class="r muted">Öffnen</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Noch keine E-Mails.</div>`}
+  </div>`;
+}
+function showMail(o) {
+  if (!o) return;
+  const mailto = `mailto:${encodeURIComponent(o.to_addr)}?subject=${encodeURIComponent(o.subject)}&body=${encodeURIComponent(o.body)}`;
+  const canManual = ["ohne_versand", "fehler"].includes(o.status) && !S.company.is_demo;
+  modal(`<header><div><h2>${esc(o.subject)}</h2><div class="muted" style="font-size:12.5px">An ${esc(o.to_addr)} · erstellt ${fmtD(o.created_at)} ${fmtT(o.created_at)}</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><div class="mail-body">${esc(o.body)}</div>${o.error ? `<p class="note">Hinweis: ${esc(o.error)}</p>` : ""}</div>
+  <footer>${canManual ? `<a class="btn" href="${esc(mailto)}">Im Mailprogramm öffnen</a><button class="btn" type="button" id="mManual">Als gesendet markieren</button>${S.mail ? `<button class="btn" type="button" id="mRetry">Erneut senden</button>` : ""}` : ""}<button class="btn primary" type="button" data-close>Fertig</button></footer>`);
+  $("#mManual")?.addEventListener("click", () => run(() => api("POST", `/api/outbox/${o.id}/manual`), "Als gesendet markiert.", true));
+  $("#mRetry")?.addEventListener("click", () => run(() => api("POST", `/api/outbox/${o.id}/retry`), "Wird erneut gesendet.", true));
+}
+
+/* ---------- Website ---------- */
+function vWebsite() {
+  const url = `${location.origin}/f/${S.company.public_key}`;
+  const embed = `<iframe src="${url}" style="width:100%;min-height:720px;border:0" title="Anfrage an ${S.company.name}"></iframe>`;
+  return `${banner()}<div class="grid c21">
+  <div class="browser"><div class="chrome"><i></i><i></i><i></i><span class="url">${esc(url)}</span></div>
+    <iframe class="frame" src="/f/${esc(S.company.public_key)}" title="Anfrageformular"></iframe></div>
+  <div class="card"><h2>So kommen Anfragen rein</h2><p class="hint">Das Formular links ist echt. Füll es aus wie ein Kunde, die Anfrage erscheint sofort unter Kunden.</p>
+    <ol class="steps">${["Kunde füllt das Formular aus und stimmt der Speicherung zu", "Kunde wird mit Nummer und Einwilligung angelegt", "Eingangsbestätigung per E-Mail", "Mit gewählter Leistung: Angebotsentwurf aus der Preisliste", "Entwurf wartet im Cockpit auf deine Freigabe"].map(s => `<li class="done"><span class="s">✓</span><span>${s}</span><span></span></li>`).join("")}</ol>
+    <h2 style="margin-top:18px">Link zum Formular</h2><p class="hint">Für E-Mail-Signatur, Google-Profil, WhatsApp oder Visitenkarte (QR)</p>
+    <div class="copyline"><input readonly value="${esc(url)}" id="wUrl" aria-label="Link zum Formular"><button class="btn small" type="button" data-copy="wUrl">Kopieren</button></div>
+    <h2 style="margin-top:18px">In die eigene Website einbauen</h2><p class="hint">Diesen Code an der gewünschten Stelle einfügen</p>
+    <div class="copyline"><input readonly value="${esc(embed)}" id="wEmbed" aria-label="Einbettungscode"><button class="btn small" type="button" data-copy="wEmbed">Kopieren</button></div>
+    <p class="note">Schutz vor Spam: Pro Absender höchstens 5 Anfragen in 10 Minuten, dazu ein unsichtbares Fangfeld für Bots.</p></div></div>`;
+}
+
+/* ---------- Datenschutz ---------- */
+let dsSel = null, dsMsg = "";
+function vDS() {
+  const list = S.customers.filter(c => !c.anonymized);
+  if (!dsSel || !cust(dsSel) || cust(dsSel).anonymized) dsSel = list[0]?.id || null;
+  return `${banner()}<div class="grid c11">
+   <div class="card"><h2>Rechte der Kunden</h2><p class="hint">Auskunft (Art. 15) und Löschung (Art. 17 DSGVO) auf Knopfdruck</p>
+    ${list.length ? `<label class="fld">Kunde<select id="dsSel">${list.map(c => `<option value="${c.id}" ${c.id === dsSel ? "selected" : ""}>${esc(c.name)} (${esc(c.no)})</option>`).join("")}</select></label>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="/api/customers/${dsSel}/export" download>Auskunft herunterladen</a>${isOwner() ? `<button class="btn danger" data-erase type="button">Löschen …</button>` : ""}</div>` : `<div class="empty">Noch keine Kunden gespeichert.</div>`}
+    ${dsMsg ? `<p class="note">${esc(dsMsg)}</p>` : ""}
+    <h2 style="margin-top:22px">Wo die Daten liegen</h2>
+    <p class="note" style="margin-top:4px">In der Datenbank dieses Servers. Jede Firma sieht nur ihre eigenen Daten. Anmeldung mit eigenem Passwort, auf Wunsch mit Zwei-Faktor-Code. Passwörter werden nur verschlüsselt gespeichert. Jede Änderung steht im Protokoll rechts.</p>
+    <h2 style="margin-top:22px">Aufbewahrung</h2>
+    <p class="note" style="margin-top:4px">Rechnungen 8 Jahre (§ 147 AO), sie können nicht gelöscht werden. Bei einer Löschanfrage werden dann nur die Kontaktdaten entfernt. Kunden ohne Belege werden vollständig gelöscht.</p>
+   </div>
+   <div class="card"><h2>Änderungsprotokoll</h2><p class="hint">Wer hat wann was getan${isOwner() ? "" : " (nur für den Inhaber sichtbar)"}</p>
+    ${S.audit.length ? `<ul class="feed">${S.audit.slice(0, 25).map(a => `<li><span class="ic h">${esc((a.user_label || "?")[0].toUpperCase())}</span><span class="t">${esc(a.action)}<small>${esc(a.user_label)}</small></span><time class="num">${fmtDs(a.created_at)} ${fmtT(a.created_at)}</time></li>`).join("")}</ul>` : `<div class="empty">Keine Einträge.</div>`}</div>
+  </div>`;
+}
+function eraseDialog() {
+  const k = cust(dsSel); if (!k) return;
+  const hasDocs = S.documents.some(b => b.customer_id === k.id);
+  modal(`<header><div><h2>${esc(k.name)} löschen?</h2></div></header><div class="body"><p style="margin:0 0 8px">${hasDocs ? "Zu diesem Kunden gibt es Belege. Rechnungen müssen 8 Jahre aufbewahrt werden. Deshalb werden Ansprechpartner, E-Mail, Telefon und Notiz gelöscht, Name und Belege bleiben." : "Es gibt keine Belege. Der Kunde wird vollständig gelöscht."}</p><p class="note">Der Vorgang steht im Änderungsprotokoll und lässt sich nicht rückgängig machen.</p></div><footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn danger solid" type="button" id="doErase">${hasDocs ? "Kontaktdaten löschen" : "Endgültig löschen"}</button></footer>`);
+  $("#doErase").addEventListener("click", ev => { ev.target.disabled = true; run(async () => { const r = await api("POST", `/api/customers/${k.id}/erase`); dsMsg = r.mode === "deleted" ? `${k.name} wurde vollständig gelöscht.` : `Kontaktdaten von ${k.name} wurden gelöscht. Belege bleiben gesetzeskonform erhalten.`; dsSel = null; }, "Erledigt.", true); });
+}
+
+/* ---------- Team ---------- */
+let TEAM = null;
+async function loadTeam() { TEAM = (await api("GET", "/api/users")).users; render(); }
+function vTeam() {
+  if (!TEAM) { loadTeam().catch(e => toast(e.message)); return `<div class="empty">Wird geladen …</div>`; }
+  const lastLogin = u => u.last_login_at ? `${fmtD(u.last_login_at)} ${fmtT(u.last_login_at)}` : "noch nie";
+  return `<div class="card"><div class="toolbar"><div><h2>Zugänge für ${esc(S.company.name)}</h2><p class="hint" style="margin:0">Jede Person meldet sich mit eigener E-Mail und eigenem Passwort an</p></div><div style="flex:1"></div>${isOwner() ? `<button class="btn primary" type="button" id="addUser">+ Zugang anlegen</button>` : ""}</div>
+  <div class="tbl-wrap"><table><thead><tr><th>Name</th><th>E-Mail</th><th>Rolle</th><th>Zuletzt angemeldet</th><th>Sicherheit</th><th></th></tr></thead><tbody>
+  ${TEAM.map(u => `<tr><td><b style="font-weight:500">${esc(u.name)}</b>${u.id === ME.user.id ? ` <span class="pill">Du</span>` : ""}</td><td>${esc(u.email)}</td><td>${u.role === "owner" ? `<span class="pill blue">Inhaber</span>` : `<span class="pill">Mitarbeiter</span>`}</td><td class="muted num">${lastLogin(u)}</td><td>${u.must_change_pw ? `<span class="pill warn">Startpasswort</span>` : u.totp_enabled ? `<span class="pill green">Zwei-Faktor</span>` : `<span class="pill">Passwort</span>`}</td>
+  <td class="r">${isOwner() && u.id !== ME.user.id ? `<div class="row-actions"><button class="btn small" type="button" data-ureset="${u.id}">Neues Passwort</button><button class="btn small" type="button" data-urole="${u.id}" data-to="${u.role === "owner" ? "member" : "owner"}">${u.role === "owner" ? "Zu Mitarbeiter" : "Zu Inhaber"}</button><button class="btn small danger" type="button" data-uremove="${u.id}">Entfernen</button></div>` : ""}</td></tr>`).join("")}
+  </tbody></table></div>
+  <p class="note"><b>Inhaber</b> verwalten Zugänge, Firmendaten, Preise und Automatisierungen und dürfen Daten löschen. <b>Mitarbeiter</b> arbeiten mit Kunden, Angeboten und Rechnungen.</p></div>`;
+}
+function credentialsModal(title, email, pw, extra) {
+  const text = `Adresse: ${location.origin}\nE-Mail: ${email}\nStartpasswort: ${pw}`;
+  modal(`<header><div><h2>${esc(title)}</h2><div class="muted" style="font-size:12.5px">Das Startpasswort wird nur jetzt angezeigt. Beim ersten Anmelden muss ein eigenes Passwort gewählt werden.</div></div></header>
+  <div class="body"><div class="drawer-row"><span>Adresse</span><span>${esc(location.origin)}</span></div><div class="drawer-row"><span>E-Mail</span><span>${esc(email)}</span></div><p class="fld" style="margin-top:12px">Startpasswort</p><div class="secret">${esc(pw)}</div>${extra || ""}</div>
+  <footer><button class="btn" type="button" id="copyCred">Zugangsdaten kopieren</button><button class="btn primary" type="button" data-close>Fertig</button></footer>`);
+  $("#copyCred").addEventListener("click", () => copyText(text));
+}
+function addUserDialog() {
+  modal(`<header><div><h2>Zugang anlegen</h2><div class="muted" style="font-size:12.5px">Für eine Person, die mit ${esc(S.company.name)} arbeitet</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="u-err" hidden></p><label class="fld">Name<input id="u-name" autocomplete="off"></label><label class="fld">E-Mail (zum Anmelden)<input id="u-email" type="email" autocomplete="off"></label>
+  <label class="fld">Rolle<select id="u-role"><option value="member">Mitarbeiter</option><option value="owner">Inhaber</option></select></label></div>
+  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="u-save">Anlegen</button></footer>`);
+  $("#u-save").addEventListener("click", async ev => {
+    ev.target.disabled = true;
+    try {
+      const email = $("#u-email").value.trim();
+      const r = await api("POST", "/api/users", { name: $("#u-name").value, email, role: $("#u-role").value });
+      await loadTeam();
+      if (r.tempPassword) credentialsModal("Zugang angelegt", email, r.tempPassword);
+      else { closeModal(); toast("Diese Person hat schon einen Zugang und kann jetzt auch diese Firma öffnen."); }
+    } catch (e) { showErr("#u-err", e.message); ev.target.disabled = false; }
+  });
+}
+
+/* ---------- Einstellungen ---------- */
+function vSettings() {
+  const c = S.company;
+  const f = (id, label, val, extra = "") => `<label class="fld ${extra}">${label}<input id="s-${id}" value="${esc(val)}" autocomplete="off"></label>`;
+  return `<div class="grid c11"><div class="card"><h2>Firmendaten</h2><p class="hint">Erscheinen auf Angeboten, Rechnungen und in E-Mails</p>
+    <p class="err" id="s-err" hidden></p>
+    <div class="form-grid">${f("name", "Firmenname *", c.name, "full")}${f("street", "Straße und Hausnummer", c.street, "full")}${f("zip", "PLZ", c.zip)}${f("city", "Ort", c.city)}${f("email", "E-Mail", c.email)}${f("phone", "Telefon", c.phone)}</div>
+    <h2 style="margin-top:10px">Rechnungsangaben</h2><p class="hint">Pflicht für gültige Rechnungen (§ 14 UStG)</p>
+    <div class="form-grid">${f("tax_no", "Steuernummer", c.tax_no)}${f("vat_id", "USt-IdNr.", c.vat_id)}${f("iban", "IBAN", c.iban)}${f("bank", "Bank", c.bank)}
+    <label class="fld">Umsatzsteuer (%)<input id="s-vat_rate" type="number" min="0" max="30" step="0.5" value="${esc(c.vat_rate)}"></label>
+    <label class="check full"><input type="checkbox" id="s-small" ${c.small_business ? "checked" : ""}> <span>Kleinunternehmer nach § 19 UStG (keine Umsatzsteuer auf Rechnungen)</span></label></div>
+    <h2 style="margin-top:10px">Website und Bewertungen</h2><p class="hint">Für das Anfrageformular und die Dankes-E-Mail</p>
+    ${f("website_hero", "Überschrift im Anfrageformular", c.website_hero || PRESETS()[c.preset]?.hero || "")}
+    ${f("review_url", "Link zur Google-Bewertung (beginnt mit https://)", c.review_url)}
+    <label class="fld">Branche<select id="s-preset">${Object.entries(PRESETS()).map(([k, p]) => `<option value="${k}" ${c.preset === k ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select></label>
+    <button class="btn primary" type="button" id="saveCompany">Speichern</button></div>
+  <div class="card"><h2>Leistungen und Preise</h2><p class="hint">Aus dieser Liste entstehen Angebote und das Auswahlfeld im Website-Formular. Preise netto.</p>
+    <div class="svc-row muted" style="font-size:12px"><span>Leistung</span><span>Preis (€)</span><span>Einheit</span></div>
+    <div id="svcList">${S.services.map((s, i) => svcRow(s, i)).join("")}</div>
+    <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap"><button class="btn small" type="button" id="svcAdd">+ Leistung</button><button class="btn primary" type="button" id="saveSvc">Preisliste speichern</button></div>
+    <p class="note">Leere Zeilen werden beim Speichern entfernt. Bereits erstellte Angebote und Rechnungen ändern sich dadurch nicht.</p></div></div>`;
+}
+const svcRow = (s, i) => `<div class="svc-row" data-row="${i}" data-id="${esc(s.id || "")}"><input data-k="name" value="${esc(s.name)}" aria-label="Leistung"><input data-k="price" type="number" min="0" step="0.01" value="${esc(s.price)}" aria-label="Preis"><input data-k="unit" value="${esc(s.unit)}" aria-label="Einheit"></div>`;
+function readSvcRows() {
+  return [...document.querySelectorAll("#svcList .svc-row")].map(r => ({ id: r.dataset.id || null, name: r.querySelector('[data-k="name"]').value, price: +r.querySelector('[data-k="price"]').value || 0, unit: r.querySelector('[data-k="unit"]').value }));
+}
+function companyPayload() {
+  const v = id => $("#s-" + id).value;
+  return { name: v("name"), street: v("street"), zip: v("zip"), city: v("city"), email: v("email"), phone: v("phone"), tax_no: v("tax_no"), vat_id: v("vat_id"), iban: v("iban"), bank: v("bank"), vat_rate: +v("vat_rate"), small_business: $("#s-small").checked, website_hero: v("website_hero"), review_url: v("review_url"), preset: v("preset") };
+}
+
+/* ---------- Mein Zugang ---------- */
+function vKonto() {
+  const u = ME.user;
+  return `<div class="grid c11"><div class="card"><h2>Angemeldet als</h2><p class="hint">${esc(u.email)}</p>
+    <label class="fld">Name<input id="k-name" value="${esc(u.name)}"></label><button class="btn" type="button" id="saveName">Name speichern</button>
+    <h2 style="margin-top:22px">Passwort ändern</h2><p class="hint">Mindestens 10 Zeichen, mit Buchstaben und Ziffern</p><p class="err" id="k-err" hidden></p>
+    <label class="fld">Aktuelles Passwort<input id="k-cur" type="password" autocomplete="current-password"></label>
+    <label class="fld">Neues Passwort<input id="k-new" type="password" autocomplete="new-password"></label>
+    <label class="fld">Neues Passwort wiederholen<input id="k-new2" type="password" autocomplete="new-password"></label>
+    <button class="btn primary" type="button" id="savePw">Passwort ändern</button></div>
+  <div class="card"><h2>Zwei-Faktor-Anmeldung</h2><p class="hint">Zusätzlich zum Passwort ein Code aus einer App wie Google Authenticator oder Microsoft Authenticator</p>
+    ${u.totp ? `<div class="done-banner"><div><b>Eingeschaltet</b><div class="muted">Bei jeder Anmeldung wird ein Code abgefragt.</div></div></div>
+      <label class="fld" style="margin-top:14px">Zum Ausschalten Passwort eingeben<input id="k-off" type="password" autocomplete="current-password"></label><button class="btn danger" type="button" id="totpOff">Zwei-Faktor ausschalten</button>`
+      : `<div id="totpBox"><button class="btn primary" type="button" id="totpStart">Einrichten</button></div>`}
+    <h2 style="margin-top:22px">Abmelden</h2><p class="hint">Beendet die Sitzung auf diesem Gerät</p><button class="btn" type="button" data-logout>Abmelden</button></div></div>`;
+}
+
+/* ---------- Administration ---------- */
+let ADMIN = null;
+async function loadAdmin() { ADMIN = (await api("GET", "/api/admin/companies")).companies; render(); }
+function vAdmin() {
+  if (!ADMIN) { loadAdmin().catch(e => toast(e.message)); return `<div class="empty">Wird geladen …</div>`; }
+  return adminTable();
+}
+function adminTable() {
+  return `<div class="card"><div class="toolbar"><div><h2>Firmen</h2><p class="hint" style="margin:0">Jede Firma hat eigene Daten und eigene Zugänge</p></div><div style="flex:1"></div><button class="btn primary" type="button" id="addCompany">+ Firma mit Inhaber anlegen</button></div>
+  <div class="tbl-wrap"><table><thead><tr><th>Firma</th><th>Ort</th><th>Inhaber</th><th class="r">Zugänge</th><th class="r">Kunden</th><th>Angelegt</th><th></th></tr></thead><tbody>
+  ${ADMIN.map(c => `<tr><td><b style="font-weight:500">${esc(c.name)}</b>${c.is_demo ? ` <span class="pill warn">Beispiel</span>` : ""}</td><td>${esc(c.city)}</td><td class="muted">${esc(c.owners || "–")}</td><td class="r num">${c.users}</td><td class="r num">${c.customers}</td><td class="num muted">${fmtD(c.created_at)}</td>
+  <td class="r"><div class="row-actions"><button class="btn small" type="button" data-open-co="${c.id}">Öffnen</button><button class="btn small danger" type="button" data-del-co="${c.id}">Löschen</button></div></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Firmen.</td></tr>`}
+  </tbody></table></div><p class="note">Als Administrator kannst du jede Firma öffnen, zum Beispiel um bei der Einrichtung zu helfen. Das steht dann im Änderungsprotokoll der Firma.</p></div>`;
+}
+function addCompanyDialog(presets) {
+  modal(`<header><div><h2>Firma mit Inhaber anlegen</h2><div class="muted" style="font-size:12.5px">Der Inhaber bekommt ein Startpasswort und richtet den Rest selbst ein</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="c-err" hidden></p><div class="form-grid">
+  <label class="fld full">Firmenname<input id="c-name" autocomplete="off"></label><label class="fld">Ort<input id="c-city" autocomplete="off"></label>
+  <label class="fld">Branche<select id="c-preset">${Object.entries(presets).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join("")}</select></label>
+  <label class="fld">Name des Inhabers<input id="c-oname" autocomplete="off"></label><label class="fld">E-Mail des Inhabers<input id="c-oemail" type="email" autocomplete="off"></label></div></div>
+  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="c-save">Anlegen</button></footer>`);
+  $("#c-save").addEventListener("click", async ev => {
+    ev.target.disabled = true;
+    try {
+      const email = $("#c-oemail").value.trim();
+      const r = await api("POST", "/api/admin/companies", { name: $("#c-name").value, city: $("#c-city").value, preset: $("#c-preset").value, ownerName: $("#c-oname").value, ownerEmail: email });
+      await refreshMe();
+      if (!S) await switchCompany(r.companyId); else await loadAdmin();
+      if (r.tempPassword) credentialsModal("Firma und Inhaber-Zugang angelegt", email, r.tempPassword, `<p class="note">Gib diese Daten dem Inhaber. Beim ersten Anmelden startet er die Einrichtung.</p>`);
+      else { closeModal(); toast("Firma angelegt. Der Inhaber hatte schon einen Zugang und sieht die Firma jetzt in seiner Auswahl."); }
+    } catch (e) { showErr("#c-err", e.message); ev.target.disabled = false; }
+  });
+}
+
+/* ---------- Formulare: Kunde, Angebot ---------- */
+function customerForm(c) {
+  const edit = !!c;
+  c = c || { name: "", contact: "", email: "", phone: "", street: "", zip: "", city: S.company.city || "", source: "Telefon", consent: false, note: "" };
+  modal(`<header><div><h2>${edit ? "Kunde bearbeiten" : "Neuer Kunde"}</h2>${edit ? "" : `<div class="muted" style="font-size:12.5px">Einmal eingeben, danach wird alles wiederverwendet</div>`}</div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="cf-err" hidden></p>
+   <div class="fgrid">
+    <label class="fld full">Name oder Firma *<input id="cf-name" value="${esc(c.name)}" autocomplete="off"></label>
+    <label class="fld">Ansprechpartner<input id="cf-contact" value="${esc(c.contact)}" autocomplete="off"></label>
+    <label class="fld">Telefon<input id="cf-phone" value="${esc(c.phone)}" autocomplete="off"></label>
+    <label class="fld full">E-Mail<input id="cf-email" type="email" value="${esc(c.email)}" autocomplete="off"></label>
+    <label class="fld full">Straße und Hausnummer<input id="cf-street" value="${esc(c.street)}" autocomplete="off"></label>
+    <label class="fld">PLZ<input id="cf-zip" value="${esc(c.zip)}" autocomplete="off"></label>
+    <label class="fld">Ort<input id="cf-city" value="${esc(c.city)}" autocomplete="off"></label>
+    <label class="fld">Wie kam der Kontakt?<select id="cf-source">${S.catalog.sources.map(s => `<option ${c.source === s ? "selected" : ""}>${s}</option>`).join("")}</select></label>
+    ${edit ? "" : `<label class="fld">Gewünschte Leistung<select id="cf-svc"><option value="">Noch offen</option>${S.services.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></label>`}
+    <label class="fld full">Notiz<textarea id="cf-note" rows="2">${esc(c.note)}</textarea></label>
+    <label class="check full"><input type="checkbox" id="cf-consent" ${c.consent ? "checked" : ""}> <span>Kunde ist einverstanden, dass seine Daten gespeichert werden (DSGVO)</span></label>
+   </div>${edit || S.services.length ? "" : `<p class="note">Tipp: Richte zuerst Leistungen ein, dann bereitet das System automatisch ein Angebot vor.</p>`}</div>
+  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="cf-save">${edit ? "Speichern" : "Kunde anlegen"}</button></footer>`);
+  $("#cf-save").addEventListener("click", async ev => {
+    const v = id => $("#cf-" + id).value;
+    const f = { name: v("name"), contact: v("contact"), phone: v("phone"), email: v("email"), street: v("street"), zip: v("zip"), city: v("city"), source: v("source"), note: v("note"), consent: $("#cf-consent").checked, serviceId: $("#cf-svc")?.value || null };
+    if (!f.name.trim()) return showErr("#cf-err", "Bitte einen Namen eingeben.");
+    ev.target.disabled = true;
+    try {
+      if (edit) { await api("PUT", `/api/customers/${c.id}`, f); closeModal(); toast("Gespeichert."); }
+      else { const r = await api("POST", "/api/customers", f); closeModal(); toast(r.draft ? `${f.name} ist angelegt (${r.no}). Angebotsentwurf ${r.draft} wartet im Cockpit.` : `${f.name} ist angelegt (${r.no}).`); }
+      await refresh();
+    } catch (e) { showErr("#cf-err", e.message); ev.target.disabled = false; }
+  });
+}
+function offerForm(cid) {
+  const list = S.customers.filter(c => !c.anonymized);
+  if (!list.length) { toast("Lege zuerst einen Kunden an."); return; }
+  const svc = S.services;
+  modal(`<header><div><h2>Neues Angebot</h2><div class="muted" style="font-size:12.5px">Preis kommt aus der Preisliste, du kannst ihn anpassen</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="of-err" hidden></p><div class="fgrid">
+   <label class="fld full">Kunde<select id="of-c">${list.map(c => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)} (${esc(c.no)})</option>`).join("")}</select></label>
+   <label class="fld full">Leistung<input id="of-s" list="of-list" value="${esc(svc[0]?.name || "")}" autocomplete="off"><datalist id="of-list">${svc.map(s => `<option value="${esc(s.name)}">`).join("")}</datalist></label>
+   <label class="fld">Menge<input id="of-q" type="number" min="0.01" step="any" value="1"></label>
+   <label class="fld">Einzelpreis netto (€)<input id="of-p" type="number" min="0" step="0.01" value="${svc[0]?.price ?? 0}"></label>
+  </div><p class="note" id="of-sum"></p></div>
+  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="of-save">Angebot erstellen</button></footer>`);
+  const rate = S.company.small_business ? 0 : +S.company.vat_rate;
+  const upd = () => { const net = (+$("#of-p").value || 0) * (+$("#of-q").value || 0); $("#of-sum").textContent = `Netto ${eur2(net)}${rate ? `, zzgl. ${rate} % USt. = ${eur2(net * (1 + rate / 100))}` : ""}`; };
+  $("#of-s").addEventListener("change", () => { const s = svc.find(x => x.name === $("#of-s").value); if (s) $("#of-p").value = s.price; upd(); });
+  $("#of-q").addEventListener("input", upd); $("#of-p").addEventListener("input", upd); upd();
+  $("#of-save").addEventListener("click", async ev => {
+    ev.target.disabled = true;
+    const s = svc.find(x => x.name === $("#of-s").value);
+    try {
+      const r = await api("POST", "/api/documents", { customerId: $("#of-c").value, service: $("#of-s").value, unit: s?.unit || "Pauschal", qty: +$("#of-q").value, price: +$("#of-p").value });
+      closeModal(); toast(`Angebot ${r.no} ist als Entwurf angelegt. Gib es frei, um es zu senden.`); await refresh();
+    } catch (e) { showErr("#of-err", e.message); ev.target.disabled = false; }
+  });
+}
+function showCustomer(c) {
+  if (!c) return;
+  const ds = S.documents.filter(b => b.customer_id === c.id);
+  const addr = [c.street, [c.zip, c.city].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  modal(`<header><div><h2>${esc(c.name)}</h2><div class="muted">${esc(c.no)} · ${stagePill(c.stage)}</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body">${[["Ansprechpartner", c.contact], ["E-Mail", c.email], ["Telefon", c.phone], ["Anschrift", addr], ["Quelle", c.source], ["Erfasst am", fmtD(c.created_at)], ["Einwilligung", c.consent ? `liegt vor seit ${fmtD(c.consent_at)}` : "keine"], ["Notiz", c.note]].filter(([, v]) => v).map(([k, v]) => `<div class="drawer-row"><span>${k}</span><span>${esc(v)}</span></div>`).join("")}
+   ${c.anonymized ? `<p class="note">Die Kontaktdaten wurden auf Wunsch gelöscht (Art. 17 DSGVO). Name und Belege bleiben wegen der Aufbewahrungspflicht.</p>` : ""}
+   <h2 style="font-size:14px;margin:18px 0 6px">Belege</h2>
+   ${ds.length ? `<div class="tbl-wrap" style="margin:0"><table><tbody>${ds.map(b => `<tr><td class="num">${esc(b.no)}</td><td class="muted">${esc(b.service)}</td><td class="r num">${eur2(b.gross)}</td><td>${docPill(b)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Noch keine Belege.</div>`}
+  </div><footer>${!c.anonymized ? `<button class="btn" type="button" id="cd-edit">Bearbeiten</button><button class="btn" type="button" id="cd-offer">+ Angebot</button>` : ""}<button class="btn primary" type="button" data-close>Fertig</button></footer>`);
+  $("#cd-edit")?.addEventListener("click", () => customerForm(c));
+  $("#cd-offer")?.addEventListener("click", () => offerForm(c.id));
+}
+
+/* ---------- Einrichtungs-Assistent ---------- */
+let W = null;
+function openWizard() {
+  const c = S.company;
+  W = { step: 0, start: Date.now(), name: c.name || "", street: c.street || "", zip: c.zip || "", city: c.city || "", email: c.email || "", phone: c.phone || "", preset: c.preset || "handwerk",
+    tax_no: c.tax_no || "", vat_id: c.vat_id || "", iban: c.iban || "", bank: c.bank || "", small_business: !!c.small_business,
+    services: S.services.length ? S.services.map(s => [s.name, s.price, s.unit, s.id]) : PRESETS()[c.preset || "handwerk"].services.map(x => x.slice()) };
+  drawWizard();
+}
+function drawWizard() {
+  const steps = ["Firma", "Branche", "Leistungen & Preise", "Rechnungsangaben", "Fertig"]; let body = "";
+  const inp = (k, label, extra = "", type = "text") => `<label class="fld ${extra}">${label}<input data-w="${k}" type="${type}" value="${esc(W[k])}" autocomplete="off"></label>`;
+  if (W.step === 0) body = `<p class="err" id="w-err" hidden></p><div class="form-grid">${inp("name", "Firmenname *", "full")}${inp("street", "Straße und Hausnummer", "full")}${inp("zip", "PLZ")}${inp("city", "Ort")}${inp("email", "E-Mail der Firma", "", "email")}${inp("phone", "Telefon")}</div><p class="note">Alles wird nur ein Mal eingegeben und erscheint dann auf Angeboten, Rechnungen und E-Mails.</p>`;
+  if (W.step === 1) body = `<div class="choice">${Object.entries(PRESETS()).map(([k, p]) => `<button type="button" data-preset="${k}" class="${W.preset === k ? "on" : ""}"><b>${esc(p.label)}</b><span>${esc(p.desc)}</span></button>`).join("")}</div><p class="note">Die Branche lädt passende Leistungen und Texte. Alles lässt sich im nächsten Schritt ändern.</p>`;
+  if (W.step === 2) body = `<div class="svc-row muted" style="font-size:12px"><span>Leistung</span><span>Preis netto (€)</span><span>Einheit</span></div>${W.services.map((s, i) => `<div class="svc-row"><input data-svc="${i}" data-k="0" value="${esc(s[0])}" aria-label="Leistung ${i + 1}"><input data-svc="${i}" data-k="1" type="number" min="0" step="0.01" value="${s[1]}" aria-label="Preis ${i + 1}"><input data-svc="${i}" data-k="2" value="${esc(s[2])}" aria-label="Einheit ${i + 1}"></div>`).join("")}<div style="display:flex;gap:8px;margin-top:4px"><button class="btn small" type="button" data-svcadd>+ Leistung</button>${W.services.length > 1 ? `<button class="btn small" type="button" data-svcdel>Letzte entfernen</button>` : ""}</div><p class="note">Aus dieser Preisliste entstehen automatisch Angebote.</p>`;
+  if (W.step === 3) body = `<div class="form-grid">${inp("tax_no", "Steuernummer")}${inp("vat_id", "USt-IdNr. (falls vorhanden)")}${inp("iban", "IBAN")}${inp("bank", "Bank")}<label class="check full"><input type="checkbox" data-w="small_business" ${W.small_business ? "checked" : ""}> <span>Kleinunternehmer nach § 19 UStG (keine Umsatzsteuer)</span></label></div><p class="note">Ohne Steuernummer und Anschrift sind Rechnungen nicht gültig. Du kannst das auch später unter „Firma & Preise“ ergänzen.</p>`;
+  if (W.step === 4) body = `<div class="done-banner"><div class="big num">${W.took}</div><div><b>${esc(W.name)} ist eingerichtet</b><div class="muted">Minuten:Sekunden. Gespeichert und für alle Zugänge der Firma sichtbar.</div></div></div><ul class="steps" style="margin-top:12px">${["Firmendaten gespeichert", "Branchenvorlage geladen", "Preisliste mit " + W.services.length + " Leistungen angelegt", "Rechnungsangaben hinterlegt", "Automatisierungen aktiv"].map(x => `<li class="done"><span class="s">✓</span><span>${x}</span><span></span></li>`).join("")}</ul><p class="note">Nächster Schritt: Mit „+ Neuer Kunde“ den ersten Kunden anlegen.</p>`;
+  modal(`<div class="wiz-prog">${steps.map((s, i) => `<i class="${i <= W.step ? "on" : ""}"></i>`).join("")}</div><header><div><div class="muted" style="font-size:12.5px">Schritt ${W.step + 1} von ${steps.length}</div><h2>${steps[W.step]}</h2></div><button class="btn small x" type="button" data-close>Schließen</button></header><div class="body">${body}</div><footer>${W.step > 0 && W.step < 4 ? `<button class="btn" type="button" data-wiz="back">Zurück</button>` : ""}<button class="btn primary" type="button" data-wiz="next">${W.step === 3 ? "Speichern und abschließen" : W.step === 4 ? "Zum Cockpit" : "Weiter"}</button></footer>`);
+  const m = $("#modalRoot");
+  m.querySelectorAll("[data-w]").forEach(el => el.addEventListener(el.type === "checkbox" ? "change" : "input", () => { W[el.dataset.w] = el.type === "checkbox" ? el.checked : el.value; }));
+  m.querySelectorAll("[data-preset]").forEach(b => b.addEventListener("click", () => { W.preset = b.dataset.preset; W.services = PRESETS()[W.preset].services.map(x => x.slice()); drawWizard(); }));
+  m.querySelectorAll("[data-svc]").forEach(i => i.addEventListener("input", () => { const n = +i.dataset.svc, k = +i.dataset.k; W.services[n][k] = k === 1 ? Math.max(0, +i.value || 0) : i.value; }));
+  m.querySelector("[data-svcadd]")?.addEventListener("click", () => { W.services.push(["", 0, "Pauschal"]); drawWizard(); });
+  m.querySelector("[data-svcdel]")?.addEventListener("click", () => { W.services.pop(); drawWizard(); });
+  m.querySelectorAll("[data-wiz]").forEach(b => b.addEventListener("click", async () => {
+    if (b.dataset.wiz === "back") { W.step--; drawWizard(); return; }
+    if (W.step === 0 && !W.name.trim()) { showErr("#w-err", "Bitte den Firmennamen eingeben."); return; }
+    if (W.step === 2) { W.services = W.services.filter(s => String(s[0]).trim()); if (!W.services.length) { toast("Bitte mindestens eine Leistung eintragen."); W.services = [["", 0, "Pauschal"]]; drawWizard(); return; } }
+    if (W.step === 4) { closeModal(); location.hash = "#cockpit"; await refresh(); return; }
+    if (W.step === 3) {
+      b.disabled = true;
+      try {
+        const c = S.company;
+        await api("PUT", "/api/company", { ...c, name: W.name, street: W.street, zip: W.zip, city: W.city, email: W.email, phone: W.phone, preset: W.preset, tax_no: W.tax_no, vat_id: W.vat_id, iban: W.iban, bank: W.bank, small_business: W.small_business, vat_rate: c.vat_rate, website_hero: c.website_hero || PRESETS()[W.preset].hero });
+        await api("PUT", "/api/services", { services: W.services.map(([name, price, unit, id]) => ({ id: id || null, name, price, unit })) });
+        await api("POST", "/api/setup/finish");
+        const s = Math.round((Date.now() - W.start) / 1000); W.took = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+        await refresh(true);
+      } catch (e) { toast(e.message); b.disabled = false; return; }
+    }
+    W.step++; drawWizard();
+  }));
+}
+
+/* ---------- Rahmen ---------- */
+function shell() {
+  const comps = ME.companies;
+  const cid = ME.companyId;
+  const inList = comps.some(c => c.id === cid);
+  $("#root").innerHTML = `<div class="app">
+  <aside class="side">
+    <div class="brand"><div class="logo" id="logoChar">C</div><div><b id="brandName">Company OS</b><small id="brandSub"></small></div></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot"><div class="who">
+      ${comps.length > 1 || !inList ? `<select id="coSwitch" aria-label="Firma wechseln">${!inList && S ? `<option value="${S.company.id}" selected>${esc(S.company.name)} (Admin)</option>` : ""}${comps.map(c => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>` : ""}
+      <button class="linkbtn" type="button" data-demo style="text-align:left">${comps.some(c => c.is_demo) ? "Beispielfirma neu erzeugen" : "Beispielfirma öffnen"}</button>
+      <div class="me"><b title="${esc(ME.user.email)}">${esc(ME.user.name || ME.user.email)}</b><button class="linkbtn" type="button" data-logout>Abmelden</button></div>
+    </div></div>
+  </aside>
+  <div class="main">
+    <header class="top">
+      <div><h1 id="viewTitle"></h1><div class="sub" id="viewSub"></div></div>
+      <div class="spacer"></div>
+      <span class="demo-tag" id="demoTag" hidden>Beispielfirma</span>
+      <span class="clock num" id="clock"></span>
+      <button class="btn" id="newBtn" type="button" data-new="kunde">+ Neuer Kunde</button>
+      <button class="btn primary" id="wizBtn" type="button" data-wizard>Einrichtung</button>
+    </header>
+    <main class="view" id="view"></main>
+  </div></div>`;
+}
+function render() {
+  if (!S) return;
+  if (!$("#view")) shell();
+  const vs = views();
+  if (!vs.some(v => v.id === cur)) cur = "cockpit";
+  const v = vs.find(x => x.id === cur), dc = decisions().length;
+  $("#nav").innerHTML = vs.map(x => x.sep ? `<div class="sep"></div>` : `<a href="#${x.id}" class="${x.id === cur ? "on" : ""}">${x.ic}<span>${x.t}</span>${x.id === "cockpit" && dc ? `<span class="count num">${dc}</span>` : ""}</a>`).join("");
+  $("#viewTitle").textContent = v.t; $("#viewSub").textContent = v.sub;
+  const n = now(); $("#clock").textContent = `${WD[n.getDay()]} ${fmtD(n)}`;
+  $("#brandName").textContent = S.company.name;
+  $("#brandSub").textContent = (PRESETS()[S.company.preset]?.label || "Firmensystem") + (isOwner() ? " · Inhaber" : " · Mitarbeiter");
+  $("#logoChar").textContent = (S.company.name.trim()[0] || "C").toUpperCase();
+  $("#demoTag").hidden = !S.company.is_demo;
+  $("#wizBtn").hidden = !isOwner();
+  document.title = `${v.t} · ${S.company.name}`;
+  const view = $("#view");
+  // Die Formular-Vorschau nicht neu laden, solange man auf der Website-Seite bleibt
+  const key = cur + ":" + S.company.id;
+  if (cur === "website" && view.dataset.key === key) return;
+  view.dataset.key = key;
+  const ae = document.activeElement, fid = ae && ae.id && view.contains(ae) ? ae.id : null, sel = fid && ("selectionStart" in ae) ? [ae.selectionStart, ae.selectionEnd] : null, sy = window.scrollY;
+  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, automatik: vAuto, website: vWebsite, datenschutz: vDS, team: vTeam, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
+  if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
+  window.scrollTo(0, sy);
+}
+function route() { const h = location.hash.slice(1); cur = h || "cockpit"; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; render(); }
+window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
+
+/* ---------- Laden ---------- */
+async function refreshMe() { ME = await api("GET", "/api/me"); }
+async function refresh(silent) {
+  try {
+    S = await api("GET", "/api/state");
+    render();
+  } catch (e) {
+    if (e.data?.noCompany) { S = null; noCompany(); return; }
+    if (!silent && e.status !== 401) toast(e.message);
+  }
+}
+async function run(fn, okMsg, close) {
+  if (busy) return; busy = true;
+  try { await fn(); if (close) closeModal(); if (okMsg) toast(okMsg); }
+  catch (e) { toast(e.message); }
+  finally { busy = false; await refresh(); }
+}
+async function act(a, id) {
+  if (busy) return; busy = true;
+  try { const r = await api("POST", `/api/documents/${id}/action`, { action: a }); toast(r.message); }
+  catch (e) { toast(e.message); }
+  finally { busy = false; await refresh(); }
+}
+
+/* ---------- Anmeldung ---------- */
+function authBox(inner) {
+  closeModal();
+  S = null;
+  $("#root").innerHTML = `<div class="auth"><div class="box"><div class="brand"><div class="logo">C</div><div><b>Company OS</b><small>Kunden, Angebote, Rechnungen</small></div></div>${inner}</div></div>`;
+}
+function showLogin(msg) {
+  ME = null;
+  authBox(`<h1>Anmelden</h1><p class="sub">Mit den Zugangsdaten, die du bekommen hast</p>
+  <form id="loginForm" novalidate><p class="err" id="l-err" ${msg ? "" : "hidden"}>${esc(msg || "")}</p>
+  <label class="fld">E-Mail<input id="l-email" type="email" autocomplete="username" required></label>
+  <label class="fld">Passwort<input id="l-pw" type="password" autocomplete="current-password" required></label>
+  <label class="fld" id="l-totpWrap" hidden>Code aus der Authenticator-App<input id="l-totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+  <button class="btn primary" type="submit">Anmelden</button></form>
+  <p class="foot">Passwort vergessen? Der Inhaber deiner Firma kann dir unter „Team & Zugänge“ ein neues geben.</p>`);
+  $("#l-email").focus();
+  $("#loginForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button"); btn.disabled = true;
+    try {
+      const r = await api("POST", "/api/auth/login", { email: $("#l-email").value, password: $("#l-pw").value, totp: $("#l-totp").value || undefined });
+      if (r.needTotp) { $("#l-totpWrap").hidden = false; $("#l-totp").focus(); $("#l-err").hidden = true; btn.disabled = false; return; }
+      await start();
+    } catch (err) { showErr("#l-err", err.message); if (err.data?.needTotp) { $("#l-totp").value = ""; $("#l-totp").focus(); } btn.disabled = false; }
+  });
+}
+function showPasswordChange() {
+  authBox(`<h1>Eigenes Passwort festlegen</h1><p class="sub">Du hast dich mit einem Startpasswort angemeldet. Wähle jetzt ein eigenes: mindestens 10 Zeichen, mit Buchstaben und Ziffern.</p>
+  <form id="pwForm" novalidate><p class="err" id="p-err" hidden></p>
+  <label class="fld">Startpasswort<input id="p-cur" type="password" autocomplete="current-password"></label>
+  <label class="fld">Neues Passwort<input id="p-new" type="password" autocomplete="new-password"></label>
+  <label class="fld">Neues Passwort wiederholen<input id="p-new2" type="password" autocomplete="new-password"></label>
+  <button class="btn primary" type="submit">Speichern und weiter</button></form><p class="foot"><button class="linkbtn" type="button" data-logout>Abmelden</button></p>`);
+  $("#p-cur").focus();
+  $("#pwForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    if ($("#p-new").value !== $("#p-new2").value) return showErr("#p-err", "Die beiden neuen Passwörter stimmen nicht überein.");
+    const btn = e.target.querySelector("button"); btn.disabled = true;
+    try { await api("POST", "/api/me/password", { current: $("#p-cur").value, next: $("#p-new").value }); await start(); }
+    catch (err) { showErr("#p-err", err.message); btn.disabled = false; }
+  });
+}
+function noCompany() {
+  if (ME.user.isAdmin) {
+    authBox(`<h1>Willkommen, ${esc(ME.user.name || "")}</h1><p class="sub">Du bist Administrator. Lege eine Firma mit Inhaber-Zugang an oder öffne die Beispielfirma.</p>
+    <div style="display:flex;flex-direction:column;gap:8px"><button class="btn primary" type="button" id="adm-new">Firma mit Inhaber anlegen</button><button class="btn" type="button" data-demo>Beispielfirma öffnen</button>${ME.companies.length ? `<select id="coSwitch" class="btn"><option value="">Firma öffnen …</option>${ME.companies.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>` : ""}<button class="linkbtn" type="button" data-logout>Abmelden</button></div>`);
+    $("#adm-new").addEventListener("click", () => addCompanyDialog(PRESET_FALLBACK));
+    return;
+  }
+  authBox(`<h1>Kein Firmenzugang</h1><p class="sub">Dein Zugang ist gerade keiner Firma zugeordnet. Bitte den Inhaber oder Administrator fragen.</p><button class="btn" type="button" data-demo>Beispielfirma ansehen</button> <button class="linkbtn" type="button" data-logout>Abmelden</button>`);
+}
+// Branchen für den Admin-Dialog, bevor eine Firma geladen ist (wird vom Server bei /api/state mitgeliefert).
+const PRESET_FALLBACK = { handwerk: { label: "Handwerk & Montage" }, gebaeude: { label: "Gebäudeservice" }, handel: { label: "Handel & Großhandel" }, logistik: { label: "Transport & Logistik" }, beratung: { label: "Beratung & Dienstleistung" } };
+
+async function start() {
+  try { await refreshMe(); }
+  catch (e) { if (e.status === 401) return showLogin(); if (e.data?.mustChangePw) return; return showLogin(e.message); }
+  if (ME.user.mustChangePw) return showPasswordChange();
+  $("#root").innerHTML = "";
+  if (!ME.companyId) { noCompany(); return; }
+  await refresh();
+  route();
+}
+
+/* ---------- Kleinteile ---------- */
+function modal(html) {
+  $("#modalRoot").innerHTML = `<div class="modal-bg" data-bg><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+  $("#modalRoot [data-bg]").addEventListener("click", e => { if (e.target.hasAttribute("data-bg")) closeModal(); });
+  $("#modalRoot").querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", closeModal));
+  const f = $("#modalRoot .modal input:not([type=checkbox]), #modalRoot .modal button"); f && f.focus();
+}
+function closeModal() { $("#modalRoot").innerHTML = ""; }
+const modalOpen = () => !!$("#modalRoot").innerHTML;
+function toast(msg) { const r = $("#toastRoot"); r.innerHTML = `<div class="toast" role="status">${esc(msg)}</div>`; clearTimeout(toast.t); toast.t = setTimeout(() => r.innerHTML = "", 4200); }
+function showErr(sel, msg) { const e = $(sel); if (e) { e.textContent = msg; e.hidden = false; } }
+function copyText(t) {
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast("Kopiert.")).catch(() => toast("Kopieren ging nicht. Bitte von Hand markieren."));
+}
+
+/* ---------- Ereignisse ---------- */
+document.addEventListener("click", async e => {
+  const t = e.target;
+  const b = t.closest("[data-act]"); if (b) { b.disabled = true; act(b.dataset.act, b.dataset.id); return; }
+  const st = t.closest("[data-stage]"); if (st) { filt.stage = st.dataset.stage; render(); return; }
+  const dt = t.closest("[data-doc]"); if (dt) { filt.doc = dt.dataset.doc; render(); return; }
+  const nw = t.closest("[data-new]"); if (nw) { nw.dataset.new === "kunde" ? customerForm() : offerForm(); return; }
+  const tr = t.closest("[data-cust]"); if (tr) { showCustomer(cust(tr.dataset.cust)); return; }
+  const ml = t.closest("[data-mail]"); if (ml) { showMail(S.outbox.find(o => o.id === ml.dataset.mail)); return; }
+  if (t.closest("[data-wizard]")) { openWizard(); return; }
+  if (t.closest("[data-erase]")) { eraseDialog(); return; }
+  if (t.closest("[data-logout]")) { try { await api("POST", "/api/auth/logout"); } catch (_) {} showLogin(); return; }
+  if (t.closest("[data-demo]")) {
+    const preset = S?.company?.preset || "handwerk";
+    toast("Beispielfirma wird erzeugt …");
+    try { await api("POST", "/api/demo", { preset }); await refreshMe(); $("#root").innerHTML = ""; await refresh(); location.hash = "#cockpit"; toast("Beispielfirma ist geöffnet. Alle Daten darin sind erfunden."); }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  const cp = t.closest("[data-copy]"); if (cp) { copyText($("#" + cp.dataset.copy).value); return; }
+  // Team
+  const ur = t.closest("[data-ureset]"); if (ur) {
+    const u = TEAM.find(x => x.id === ur.dataset.ureset);
+    modal(`<header><div><h2>Neues Startpasswort für ${esc(u.name)}?</h2></div></header><div class="body"><p style="margin:0">Das bisherige Passwort und die Zwei-Faktor-Anmeldung werden ungültig. ${esc(u.name)} wird überall abgemeldet.</p></div><footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="doReset">Neues Passwort erzeugen</button></footer>`);
+    $("#doReset").addEventListener("click", async () => { try { const r = await api("POST", `/api/users/${u.id}/reset`); credentialsModal("Neues Startpasswort", u.email, r.tempPassword); loadTeam(); } catch (err) { toast(err.message); } });
+    return;
+  }
+  const uro = t.closest("[data-urole]"); if (uro) { try { await api("PUT", `/api/users/${uro.dataset.urole}`, { role: uro.dataset.to }); toast("Rolle geändert."); loadTeam(); } catch (err) { toast(err.message); } return; }
+  const urm = t.closest("[data-uremove]"); if (urm) {
+    const u = TEAM.find(x => x.id === urm.dataset.uremove);
+    modal(`<header><div><h2>Zugang von ${esc(u.name)} entfernen?</h2></div></header><div class="body"><p style="margin:0">${esc(u.name)} kann sich danach nicht mehr bei ${esc(S.company.name)} anmelden. Bisherige Einträge bleiben erhalten.</p></div><footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn danger solid" type="button" id="doRemove">Entfernen</button></footer>`);
+    $("#doRemove").addEventListener("click", async () => { try { await api("DELETE", `/api/users/${u.id}`); closeModal(); toast("Zugang entfernt."); loadTeam(); } catch (err) { toast(err.message); } });
+    return;
+  }
+  if (t.id === "addUser") { addUserDialog(); return; }
+  // Einstellungen
+  if (t.id === "svcAdd") { const l = $("#svcList"); l.insertAdjacentHTML("beforeend", svcRow({ name: "", price: 0, unit: "Pauschal" }, l.children.length)); l.lastElementChild.querySelector("input").focus(); return; }
+  if (t.id === "saveSvc") { run(() => api("PUT", "/api/services", { services: readSvcRows() }), "Preisliste gespeichert."); return; }
+  if (t.id === "saveCompany") { try { await api("PUT", "/api/company", companyPayload()); toast("Firmendaten gespeichert."); await refreshMe(); shell(); await refresh(); } catch (err) { showErr("#s-err", err.message); toast(err.message); } return; }
+  // Konto
+  if (t.id === "saveName") { try { await api("PUT", "/api/me", { name: $("#k-name").value }); await refreshMe(); shell(); render(); toast("Gespeichert."); } catch (err) { toast(err.message); } return; }
+  if (t.id === "savePw") {
+    if ($("#k-new").value !== $("#k-new2").value) return showErr("#k-err", "Die beiden neuen Passwörter stimmen nicht überein.");
+    try { await api("POST", "/api/me/password", { current: $("#k-cur").value, next: $("#k-new").value }); toast("Passwort geändert. Andere Geräte wurden abgemeldet."); render(); } catch (err) { showErr("#k-err", err.message); }
+    return;
+  }
+  if (t.id === "totpStart") {
+    try {
+      const r = await api("POST", "/api/me/totp/setup");
+      $("#totpBox").innerHTML = `<ol class="note" style="padding-left:18px;margin:0 0 10px"><li>Authenticator-App öffnen und „Konto hinzufügen“ wählen</li><li>Diesen QR-Code scannen oder den Schlüssel eintippen</li><li>Den 6-stelligen Code aus der App hier eingeben</li></ol>
+      <img class="qr" src="${r.qr}" alt="QR-Code für die Authenticator-App"><div class="secret">${esc(r.secret.match(/.{1,4}/g).join(" "))}</div>
+      <label class="fld" style="margin-top:12px">Code aus der App<input id="totpCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label><button class="btn primary" type="button" id="totpEnable">Bestätigen und einschalten</button>`;
+      $("#totpCode").focus();
+    } catch (err) { toast(err.message); }
+    return;
+  }
+  if (t.id === "totpEnable") { try { await api("POST", "/api/me/totp/enable", { code: $("#totpCode").value }); await refreshMe(); render(); toast("Zwei-Faktor-Anmeldung ist eingeschaltet."); } catch (err) { toast(err.message); } return; }
+  if (t.id === "totpOff") { try { await api("POST", "/api/me/totp/disable", { password: $("#k-off").value }); await refreshMe(); render(); toast("Zwei-Faktor-Anmeldung ist ausgeschaltet."); } catch (err) { toast(err.message); } return; }
+  // Admin
+  if (t.id === "addCompany") { addCompanyDialog(PRESETS()); return; }
+  const oc = t.closest("[data-open-co]"); if (oc) { switchCompany(oc.dataset.openCo); return; }
+  const dc = t.closest("[data-del-co]"); if (dc) {
+    const co = ADMIN.find(x => x.id === dc.dataset.delCo);
+    modal(`<header><div><h2>${esc(co.name)} löschen?</h2></div></header><div class="body"><p class="err" id="d-err" hidden></p><p style="margin:0 0 10px">Alle Kunden, Belege und Protokolle dieser Firma werden endgültig gelöscht. Firmen mit Rechnungen lassen sich wegen der Aufbewahrungspflicht nicht löschen (außer Beispielfirmen).</p><label class="fld">Zur Bestätigung den Firmennamen eintippen<input id="d-confirm" autocomplete="off"></label></div><footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn danger solid" type="button" id="doDel">Endgültig löschen</button></footer>`);
+    $("#doDel").addEventListener("click", async () => { try { await api("POST", `/api/admin/companies/${co.id}/delete`, { confirm: $("#d-confirm").value }); closeModal(); toast("Firma gelöscht."); await refreshMe(); if (co.id === S?.company.id) { $("#root").innerHTML = ""; return start(); } loadAdmin(); } catch (err) { showErr("#d-err", err.message); } });
+    return;
+  }
+});
+async function switchCompany(id) {
+  if (!id) return;
+  try { await api("POST", "/api/session/company", { companyId: id }); await refreshMe(); $("#root").innerHTML = ""; TEAM = null; ADMIN = null; await refresh(); location.hash = "#cockpit"; }
+  catch (err) { toast(err.message); }
+}
+document.addEventListener("keydown", e => {
+  const tr = e.target.closest && e.target.closest("[data-cust],[data-mail]");
+  if (tr && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); tr.click(); }
+  if (e.key === "Escape") closeModal();
+});
+document.addEventListener("input", e => { if (e.target.id === "q") { filt.q = e.target.value; render(); } });
+document.addEventListener("change", async e => {
+  if (e.target.dataset.flow) {
+    const id = +e.target.dataset.flow, on = e.target.checked;
+    run(() => api("PUT", `/api/flows/${id}`, { enabled: on }), on ? "Eingeschaltet." : "Ausgeschaltet.");
+  }
+  if (e.target.id === "dsSel") { dsSel = e.target.value; dsMsg = ""; render(); }
+  if (e.target.id === "coSwitch") switchCompany(e.target.value);
+});
+// Website-Formular in der Vorschau meldet neue Anfrage
+window.addEventListener("message", e => { if (e.origin === location.origin && e.data && e.data.cos === "lead") { refresh(); toast("Neue Anfrage über das Website-Formular ist eingegangen."); } });
+// Regelmäßig neu laden: Änderungen anderer Nutzer und Ergebnisse der Automatik
+setInterval(() => { if (S && !modalOpen() && !busy && document.visibilityState === "visible" && !["einstellungen", "konto"].includes(cur)) refresh(true); }, 20000);
+document.addEventListener("visibilitychange", () => { if (S && document.visibilityState === "visible" && !modalOpen()) refresh(true); });
+
+start();
+})();

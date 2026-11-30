@@ -1,0 +1,586 @@
+'use strict';
+// Company OS – HTTP-Server (Express). Alle Fach-Routen sind auf die Firma der Sitzung beschränkt.
+const path = require('path');
+const express = require('express');
+const db = require('./db');
+const A = require('./auth');
+const ops = require('./ops');
+const { PRESETS, FLOWS, SOURCES } = require('./catalog');
+const { mailConfigured, flushOutbox } = require('./mail');
+const { createDemoCompany } = require('./demo');
+const { renderDocument, renderPublicForm } = require('./render');
+const QR = require('qrcode');
+
+const { q, tx } = db;
+const { UserError } = ops;
+
+const SESSION_DAYS = Number(process.env.SESSION_DAYS || 14);
+const IDLE_HOURS = Number(process.env.SESSION_IDLE_HOURS || 12);
+const COOKIE = 'cos_sid';
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+const app = express();
+app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY) : 1);
+app.disable('x-powered-by');
+
+// ---------- Sicherheits-Header ----------
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'same-origin',
+    'X-Frame-Options': req.path.startsWith('/f/') ? 'ALLOWALL' : 'DENY',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Content-Security-Policy': req.path.startsWith('/f/')
+      ? "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors *"
+      : "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  });
+  if (IS_PROD && process.env.COOKIE_SECURE !== 'false') res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
+
+app.use(express.json({ limit: '200kb' }));
+
+// ---------- Hilfen ----------
+function parseCookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function setSessionCookie(req, res, token, maxAgeMs) {
+  const secure = process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : (IS_PROD || req.secure);
+  res.setHeader('Set-Cookie',
+    `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(maxAgeMs / 1000)}${secure ? '; Secure' : ''}`);
+}
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const ctxOf = req => ({ company: req.company, user: req.user, ip: req.ip });
+
+// ---------- Sitzung laden ----------
+async function loadSession(req) {
+  const token = parseCookies(req)[COOKIE];
+  if (!token) return;
+  const r = await q(
+    `SELECT s.token_hash, s.company_id, s.last_seen, u.* FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = $1 AND s.expires_at > now()`, [A.sha256(token)]);
+  if (!r.rows.length) return;
+  const row = r.rows[0];
+  if (!row.active || Date.now() - new Date(row.last_seen).getTime() > IDLE_HOURS * 3600e3) {
+    await q('DELETE FROM sessions WHERE token_hash=$1', [row.token_hash]);
+    return;
+  }
+  req.sessionHash = row.token_hash;
+  req.sessionCompanyId = row.company_id;
+  req.user = row;
+  // last_seen höchstens einmal pro Minute schreiben
+  if (Date.now() - new Date(row.last_seen).getTime() > 60e3) q('UPDATE sessions SET last_seen=now() WHERE token_hash=$1', [row.token_hash]).catch(() => {});
+}
+
+app.use('/api', wrap(async (req, res, next) => {
+  // CSRF-Schutz: ändernde Anfragen nur mit eigenem Header (Browser senden ihn nicht von fremden Seiten)
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.path.startsWith('/public/') && req.get('X-COS') !== '1') {
+    return res.status(403).json({ error: 'Anfrage abgelehnt.' });
+  }
+  await loadSession(req);
+  next();
+}));
+
+const requireAuth = (req, res, next) => {
+  if (!req.user) return res.status(401).json({ error: 'Bitte melde dich an.' });
+  if (req.user.must_change_pw) return res.status(403).json({ error: 'Bitte zuerst ein eigenes Passwort festlegen.', mustChangePw: true });
+  next();
+};
+const requireAdmin = (req, res, next) => {
+  if (!req.user?.is_platform_admin) return res.status(403).json({ error: 'Nur für Administratoren.' });
+  next();
+};
+const requireCompany = wrap(async (req, res, next) => {
+  if (!req.sessionCompanyId) return res.status(409).json({ error: 'Bitte zuerst eine Firma wählen.', noCompany: true });
+  const r = await q(
+    `SELECT co.*, m.role FROM companies co LEFT JOIN memberships m ON m.company_id = co.id AND m.user_id = $2 WHERE co.id = $1`,
+    [req.sessionCompanyId, req.user.id]);
+  const co = r.rows[0];
+  if (!co || (!co.role && !req.user.is_platform_admin)) return res.status(403).json({ error: 'Kein Zugriff auf diese Firma.', noCompany: true });
+  req.role = co.role || 'admin';
+  delete co.role;
+  req.company = co;
+  next();
+});
+const requireOwner = (req, res, next) => {
+  if (!['owner', 'admin'].includes(req.role)) return res.status(403).json({ error: 'Das darf nur der Inhaber der Firma.' });
+  next();
+};
+
+async function memberships(userId) {
+  return (await q(
+    `SELECT co.id, co.name, co.is_demo, m.role FROM memberships m JOIN companies co ON co.id = m.company_id
+      WHERE m.user_id = $1 ORDER BY co.is_demo, co.name`, [userId])).rows;
+}
+
+async function createSession(req, res, user, companyId) {
+  const token = A.newToken();
+  await q(`INSERT INTO sessions(token_hash, user_id, company_id, expires_at, ip, user_agent)
+           VALUES ($1,$2,$3, now() + ($4 || ' days')::interval, $5, $6)`,
+    [A.sha256(token), user.id, companyId, String(SESSION_DAYS), req.ip, String(req.get('user-agent') || '').slice(0, 300)]);
+  setSessionCookie(req, res, token, SESSION_DAYS * 864e5);
+}
+
+// ---------- Anmeldung ----------
+const loginLimiter = A.rateLimiter(20, 10 * 60e3);
+
+app.post('/api/auth/login', wrap(async (req, res) => {
+  if (!loginLimiter(req.ip)) return res.status(429).json({ error: 'Zu viele Versuche. Bitte in 10 Minuten erneut versuchen.' });
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const pw = String(req.body.password || '');
+  const fail = () => res.status(401).json({ error: 'E-Mail oder Passwort ist falsch.' });
+  const r = await q('SELECT * FROM users WHERE lower(email) = $1', [email]);
+  const u = r.rows[0];
+  if (!u) { A.verifyPassword(pw, 'scrypt$16384$8$1$AAAA$AAAA'); return fail(); }
+  if (!u.active) return res.status(403).json({ error: 'Dieser Zugang ist deaktiviert.' });
+  if (u.locked_until && new Date(u.locked_until) > new Date()) {
+    return res.status(423).json({ error: 'Zu viele falsche Versuche. Der Zugang ist für 15 Minuten gesperrt.' });
+  }
+  if (!A.verifyPassword(pw, u.password_hash)) {
+    const n = u.failed_logins + 1;
+    if (n >= 5) await q(`UPDATE users SET failed_logins=0, locked_until=now() + interval '15 minutes' WHERE id=$1`, [u.id]);
+    else await q('UPDATE users SET failed_logins=$2 WHERE id=$1', [u.id, n]);
+    await q(`INSERT INTO audit_log(user_id, user_label, action, ip) VALUES ($1,$2,'Anmeldung fehlgeschlagen',$3)`, [u.id, u.email, req.ip]);
+    return fail();
+  }
+  if (u.totp_enabled) {
+    if (!req.body.totp) return res.json({ needTotp: true });
+    if (!A.verifyTotp(u.totp_secret, req.body.totp)) return res.status(401).json({ error: 'Der Bestätigungscode stimmt nicht.', needTotp: true });
+  }
+  await q('UPDATE users SET failed_logins=0, locked_until=NULL, last_login_at=now() WHERE id=$1', [u.id]);
+  const ms = await memberships(u.id);
+  const companyId = (ms.find(m => !m.is_demo) || ms[0])?.id || null;
+  await createSession(req, res, u, companyId);
+  await q(`INSERT INTO audit_log(company_id, user_id, user_label, action, ip) VALUES ($1,$2,$3,'Anmeldung',$4)`, [companyId, u.id, u.name || u.email, req.ip]);
+  res.json({ ok: true, mustChangePw: u.must_change_pw });
+}));
+
+app.post('/api/auth/logout', wrap(async (req, res) => {
+  if (req.sessionHash) await q('DELETE FROM sessions WHERE token_hash=$1', [req.sessionHash]);
+  setSessionCookie(req, res, '', 0);
+  res.json({ ok: true });
+}));
+
+app.get('/api/me', wrap(async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Bitte melde dich an.' });
+  const u = req.user;
+  res.json({
+    user: { id: u.id, email: u.email, name: u.name, isAdmin: u.is_platform_admin, mustChangePw: u.must_change_pw, totp: u.totp_enabled },
+    companies: await memberships(u.id),
+    companyId: req.sessionCompanyId,
+    mail: mailConfigured(),
+  });
+}));
+
+app.post('/api/me/password', wrap(async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Bitte melde dich an.' });
+  const { current, next } = req.body;
+  if (!A.verifyPassword(String(current || ''), req.user.password_hash)) return res.status(400).json({ error: 'Das aktuelle Passwort stimmt nicht.' });
+  const p = A.passwordProblem(next);
+  if (p) return res.status(400).json({ error: p });
+  if (current === next) return res.status(400).json({ error: 'Bitte ein neues Passwort wählen, nicht das bisherige.' });
+  await q('UPDATE users SET password_hash=$2, must_change_pw=false WHERE id=$1', [req.user.id, A.hashPassword(next)]);
+  // andere Sitzungen beenden
+  await q('DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2', [req.user.id, req.sessionHash]);
+  await q(`INSERT INTO audit_log(company_id, user_id, user_label, action, ip) VALUES ($1,$2,$3,'Passwort geändert',$4)`,
+    [req.sessionCompanyId, req.user.id, req.user.name || req.user.email, req.ip]);
+  res.json({ ok: true });
+}));
+
+app.put('/api/me', requireAuth, wrap(async (req, res) => {
+  const name = ops.str(req.body.name, 120);
+  if (!name) throw new UserError('Bitte einen Namen eingeben.');
+  await q('UPDATE users SET name=$2 WHERE id=$1', [req.user.id, name]);
+  res.json({ ok: true });
+}));
+
+// Zwei-Faktor einrichten: Schlüssel erzeugen, mit Code bestätigen, abschalten.
+app.post('/api/me/totp/setup', requireAuth, wrap(async (req, res) => {
+  if (req.user.totp_enabled) throw new UserError('Zwei-Faktor ist bereits aktiv.');
+  const secret = A.totpSecret();
+  await q('UPDATE users SET totp_secret=$2 WHERE id=$1', [req.user.id, secret]);
+  const url = A.otpauthUrl(secret, req.user.email);
+  const svg = await QR.toString(url, { type: 'svg', margin: 1, width: 200, errorCorrectionLevel: 'M' });
+  res.json({ secret, url, qr: 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64') });
+}));
+app.post('/api/me/totp/enable', requireAuth, wrap(async (req, res) => {
+  if (!req.user.totp_secret || !A.verifyTotp(req.user.totp_secret, req.body.code)) throw new UserError('Der Code stimmt nicht. Bitte den aktuellen Code aus der App eingeben.');
+  await q('UPDATE users SET totp_enabled=true WHERE id=$1', [req.user.id]);
+  await q(`INSERT INTO audit_log(company_id, user_id, user_label, action, ip) VALUES ($1,$2,$3,'Zwei-Faktor eingeschaltet',$4)`,
+    [req.sessionCompanyId, req.user.id, req.user.name || req.user.email, req.ip]);
+  res.json({ ok: true });
+}));
+app.post('/api/me/totp/disable', requireAuth, wrap(async (req, res) => {
+  if (!A.verifyPassword(String(req.body.password || ''), req.user.password_hash)) throw new UserError('Das Passwort stimmt nicht.');
+  await q('UPDATE users SET totp_enabled=false, totp_secret=NULL WHERE id=$1', [req.user.id]);
+  await q(`INSERT INTO audit_log(company_id, user_id, user_label, action, ip) VALUES ($1,$2,$3,'Zwei-Faktor ausgeschaltet',$4)`,
+    [req.sessionCompanyId, req.user.id, req.user.name || req.user.email, req.ip]);
+  res.json({ ok: true });
+}));
+
+app.post('/api/session/company', requireAuth, wrap(async (req, res) => {
+  const id = String(req.body.companyId || '');
+  const ok = req.user.is_platform_admin
+    ? (await q('SELECT 1 FROM companies WHERE id::text=$1', [id])).rows.length
+    : (await q('SELECT 1 FROM memberships WHERE user_id=$1 AND company_id::text=$2', [req.user.id, id])).rows.length;
+  if (!ok) return res.status(403).json({ error: 'Kein Zugriff auf diese Firma.' });
+  await q('UPDATE sessions SET company_id=$2 WHERE token_hash=$1', [req.sessionHash, id]);
+  res.json({ ok: true });
+}));
+
+// ---------- Gesamtstand der Firma ----------
+app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
+  const id = req.company.id;
+  const [services, customers, documents, log, flows, outbox, auditR] = await Promise.all([
+    q('SELECT id, name, price, unit, position FROM services WHERE company_id=$1 ORDER BY position, name', [id]),
+    q('SELECT * FROM customers WHERE company_id=$1 ORDER BY created_at DESC', [id]),
+    q('SELECT * FROM documents WHERE company_id=$1 ORDER BY date DESC, no DESC', [id]),
+    q(`SELECT l.id, l.flow, l.text, l.human, l.created_at, u.name AS by FROM activity_log l LEFT JOIN users u ON u.id = l.user_id
+        WHERE l.company_id=$1 ORDER BY l.created_at DESC, l.id DESC LIMIT 150`, [id]),
+    q('SELECT flow_id, enabled FROM flow_settings WHERE company_id=$1', [id]),
+    q(`SELECT id, customer_id, document_id, flow, to_addr, subject, body, status, error, created_at, sent_at FROM outbox
+        WHERE company_id=$1 ORDER BY created_at DESC LIMIT 100`, [id]),
+    q('SELECT id, user_label, action, ip, created_at FROM audit_log WHERE company_id=$1 ORDER BY created_at DESC, id DESC LIMIT 300', [id]),
+  ]);
+  const flowsOn = {};
+  for (const f of FLOWS) flowsOn[f.id] = true;
+  for (const r of flows.rows) flowsOn[r.flow_id] = r.enabled;
+  res.json({
+    company: req.company, role: req.role,
+    services: services.rows, customers: customers.rows, documents: documents.rows,
+    log: log.rows, flowsOn, outbox: outbox.rows,
+    audit: ['owner', 'admin'].includes(req.role) ? auditR.rows : [],
+    catalog: { presets: PRESETS, flows: FLOWS, sources: SOURCES },
+    mail: mailConfigured(), serverTime: new Date().toISOString(),
+  });
+}));
+
+// ---------- Firmendaten, Leistungen, Automatisierungen ----------
+app.put('/api/company', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  const b = req.body, s = ops.str;
+  const name = s(b.name, 200);
+  if (!name) throw new UserError('Bitte den Firmennamen eingeben.');
+  const preset = PRESETS[b.preset] ? b.preset : req.company.preset;
+  const rate = Number(b.vat_rate);
+  if (!(rate >= 0 && rate <= 30)) throw new UserError('Der Steuersatz muss zwischen 0 und 30 liegen.');
+  const reviewUrl = s(b.review_url, 500);
+  if (reviewUrl && !/^https:\/\//.test(reviewUrl)) throw new UserError('Der Bewertungslink muss mit https:// beginnen.');
+  await tx(async c => {
+    await c.query(
+      `UPDATE companies SET name=$2, city=$3, street=$4, zip=$5, email=$6, phone=$7, tax_no=$8, vat_id=$9, iban=$10, bank=$11,
+         vat_rate=$12, small_business=$13, review_url=$14, website_hero=$15, preset=$16 WHERE id=$1`,
+      [req.company.id, name, s(b.city, 120), s(b.street, 200), s(b.zip, 12), s(b.email, 200), s(b.phone, 60), s(b.tax_no, 60), s(b.vat_id, 30),
+        s(b.iban, 40).replace(/\s+/g, ' ').toUpperCase(), s(b.bank, 120), rate, !!b.small_business, reviewUrl, s(b.website_hero, 200), preset]);
+    await ops.audit(c, ctxOf(req), 'Firmendaten geändert');
+  });
+  res.json({ ok: true });
+}));
+
+app.put('/api/services', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  const list = Array.isArray(req.body.services) ? req.body.services : [];
+  if (list.length > 100) throw new UserError('Höchstens 100 Leistungen.');
+  const clean = list.map((x, i) => ({ id: x.id || null, name: ops.str(x.name, 200), price: ops.r2(x.price), unit: ops.str(x.unit, 40) || 'Pauschal', position: i }))
+    .filter(x => x.name);
+  if (clean.some(x => !(x.price >= 0))) throw new UserError('Preise dürfen nicht negativ sein.');
+  await tx(async c => {
+    const keep = clean.filter(x => x.id).map(x => x.id);
+    await c.query('DELETE FROM services WHERE company_id=$1 AND NOT (id::text = ANY($2::text[]))', [req.company.id, keep]);
+    for (const x of clean) {
+      if (x.id) await c.query('UPDATE services SET name=$3, price=$4, unit=$5, position=$6 WHERE id::text=$1 AND company_id=$2', [x.id, req.company.id, x.name, x.price, x.unit, x.position]);
+      else await c.query('INSERT INTO services(company_id, name, price, unit, position) VALUES ($1,$2,$3,$4,$5)', [req.company.id, x.name, x.price, x.unit, x.position]);
+    }
+    await ops.audit(c, ctxOf(req), `Leistungen und Preise gespeichert (${clean.length})`);
+  });
+  res.json({ ok: true });
+}));
+
+app.post('/api/setup/finish', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  await q('UPDATE companies SET setup_done=true WHERE id=$1', [req.company.id]);
+  res.json({ ok: true });
+}));
+
+app.put('/api/flows/:id', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  await tx(c => ops.setFlow(c, ctxOf(req), req.params.id, !!req.body.enabled));
+  res.json({ ok: true });
+}));
+
+// ---------- Kunden ----------
+app.post('/api/customers', requireAuth, requireCompany, wrap(async (req, res) => {
+  const r = await tx(c => ops.createCustomer(c, ctxOf(req), req.body, { serviceId: req.body.serviceId || null }));
+  res.json({ id: r.customer.id, no: r.customer.no, draft: r.draft ? r.draft.no : null });
+}));
+app.put('/api/customers/:id', requireAuth, requireCompany, wrap(async (req, res) => {
+  await tx(c => ops.updateCustomer(c, ctxOf(req), req.params.id, req.body));
+  res.json({ ok: true });
+}));
+app.post('/api/customers/:id/erase', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  res.json(await tx(c => ops.eraseCustomer(c, ctxOf(req), req.params.id)));
+}));
+// Art. 15 DSGVO: alle gespeicherten Daten zu einer Person als JSON
+app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (req, res) => {
+  const cu = await ops.getCustomer(db.pool, req.company.id, req.params.id);
+  const docs = (await q('SELECT no, type, service, qty, price, amount, vat, gross, status, date, due, paid_at FROM documents WHERE customer_id=$1 ORDER BY date', [cu.id])).rows;
+  const mails = (await q('SELECT subject, to_addr, status, created_at, sent_at FROM outbox WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
+  await tx(c => ops.audit(c, ctxOf(req), `Datenauskunft zu ${cu.no} erstellt (Art. 15 DSGVO)`));
+  const out = {
+    erstellt: new Date().toISOString(), verantwortlicher: { name: req.company.name, anschrift: `${req.company.street}, ${req.company.zip} ${req.company.city}`.trim(), email: req.company.email },
+    person: { kundennummer: cu.no, name: cu.name, ansprechpartner: cu.contact, email: cu.email, telefon: cu.phone, strasse: cu.street, plz: cu.zip, ort: cu.city,
+      quelle: cu.source, einwilligung: cu.consent, einwilligung_am: cu.consent_at, notiz: cu.note, angelegt: cu.created_at },
+    belege: docs, emails: mails,
+    zwecke: 'Bearbeitung von Anfragen, Angeboten, Aufträgen und Rechnungen (Art. 6 Abs. 1 lit. b DSGVO); Aufbewahrung von Rechnungen 8 Jahre (§ 147 AO).',
+  };
+  res.set('Content-Disposition', `attachment; filename="Auskunft-${cu.no}.json"`);
+  res.json(out);
+}));
+
+// ---------- Belege ----------
+app.post('/api/documents', requireAuth, requireCompany, wrap(async (req, res) => {
+  const d = await tx(c => ops.createOffer(c, ctxOf(req), req.body));
+  res.json({ id: d.id, no: d.no });
+}));
+app.post('/api/documents/:id/action', requireAuth, requireCompany, wrap(async (req, res) => {
+  const action = String(req.body.action || '');
+  if (['cancel'].includes(action) && !['owner', 'admin'].includes(req.role)) throw new UserError('Stornieren darf nur der Inhaber.', 403);
+  const msg = await tx(c => ops.docAction(c, ctxOf(req), req.params.id, action));
+  flushOutbox().catch(() => {});
+  res.json({ ok: true, message: msg });
+}));
+
+// Druckansicht (Browser: Drucken → Als PDF sichern)
+app.get('/doc/:id', wrap(async (req, res) => {
+  await loadSession(req);
+  if (!req.user || !req.sessionCompanyId) return res.redirect('/');
+  const co = (await q(`SELECT co.* FROM companies co WHERE co.id=$1 AND (EXISTS (SELECT 1 FROM memberships m WHERE m.company_id=co.id AND m.user_id=$2) OR $3)`,
+    [req.sessionCompanyId, req.user.id, req.user.is_platform_admin])).rows[0];
+  if (!co) return res.status(403).send('Kein Zugriff.');
+  const d = await ops.getDoc(db.pool, co.id, req.params.id).catch(() => null);
+  if (!d) return res.status(404).send('Beleg nicht gefunden.');
+  const cu = await ops.getCustomer(db.pool, co.id, d.customer_id);
+  res.type('html').send(renderDocument(co, d, cu));
+}));
+
+// ---------- Postausgang ----------
+app.post('/api/outbox/:id/manual', requireAuth, requireCompany, wrap(async (req, res) => {
+  const r = await q(`UPDATE outbox SET status='gesendet', sent_at=now(), error='von Hand versendet' WHERE id::text=$1 AND company_id=$2 AND status IN ('ohne_versand','fehler') RETURNING subject`,
+    [req.params.id, req.company.id]);
+  if (!r.rows.length) throw new UserError('E-Mail nicht gefunden.', 404);
+  await tx(c => ops.audit(c, ctxOf(req), `E-Mail „${r.rows[0].subject}“ als von Hand versendet markiert`));
+  res.json({ ok: true });
+}));
+app.post('/api/outbox/:id/retry', requireAuth, requireCompany, wrap(async (req, res) => {
+  if (!mailConfigured() || req.company.is_demo) throw new UserError('Es ist kein Mailserver eingerichtet.');
+  const r = await q(`UPDATE outbox SET status='wartet', attempts=0, error=NULL WHERE id::text=$1 AND company_id=$2 AND status IN ('ohne_versand','fehler') RETURNING id`,
+    [req.params.id, req.company.id]);
+  if (!r.rows.length) throw new UserError('E-Mail nicht gefunden.', 404);
+  flushOutbox().catch(() => {});
+  res.json({ ok: true });
+}));
+
+// ---------- Steuerberater-Export ----------
+app.get('/api/export/invoices.csv', requireAuth, requireCompany, wrap(async (req, res) => {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(req.query.month || ''));
+  const params = [req.company.id];
+  let where = '';
+  if (m) { where = ` AND d.date >= $2 AND d.date < $3`; params.push(new Date(+m[1], +m[2] - 1, 1), new Date(+m[1], +m[2], 1)); }
+  const rows = (await q(
+    `SELECT d.no, d.date, d.due, d.paid_at, d.status, d.service, d.qty, d.price, d.amount, d.vat_rate, d.vat, d.gross, cu.no AS cno, cu.name AS cname
+       FROM documents d JOIN customers cu ON cu.id=d.customer_id WHERE d.company_id=$1 AND d.type='Rechnung'${where} ORDER BY d.no`, params)).rows;
+  const f = n => Number(n).toFixed(2).replace('.', ',');
+  const dd = d => (d ? ops.fmtD(d) : '');
+  const cell = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) || /^[=+\-@]/.test(s) ? '"' + s.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"' : s; };
+  const lines = [['Rechnungsnr', 'Datum', 'Fällig', 'Bezahlt am', 'Status', 'Kundennr', 'Kunde', 'Leistung', 'Menge', 'Einzelpreis', 'Netto', 'USt-Satz', 'USt', 'Brutto'].join(';')];
+  for (const r of rows) lines.push([r.no, dd(r.date), dd(r.due), dd(r.paid_at), r.status, r.cno, r.cname, r.service, f(r.qty), f(r.price), f(r.amount), f(r.vat_rate), f(r.vat), f(r.gross)].map(cell).join(';'));
+  await tx(c => ops.audit(c, ctxOf(req), `Rechnungsexport${m ? ' ' + m[0] : ''} heruntergeladen (${rows.length} Rechnungen)`));
+  await tx(c => ops.log(c, ctxOf(req), 9, `Steuerberater-Export${m ? ' ' + m[0] : ''} erstellt (${rows.length} Rechnungen)`, true));
+  res.set('Content-Type', 'text/csv; charset=utf-8');
+  res.set('Content-Disposition', `attachment; filename="Rechnungen-${m ? m[0] : 'alle'}.csv"`);
+  res.send('﻿' + lines.join('\r\n'));
+}));
+
+// ---------- Team (Inhaber verwaltet Zugänge seiner Firma) ----------
+app.get('/api/users', requireAuth, requireCompany, wrap(async (req, res) => {
+  const r = await q(
+    `SELECT u.id, u.name, u.email, u.active, u.totp_enabled, u.must_change_pw, u.last_login_at, m.role, m.created_at
+       FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.company_id=$1 ORDER BY m.role DESC, u.name`, [req.company.id]);
+  res.json({ users: r.rows });
+}));
+
+async function addUserToCompany(c, ctx, { name, email, role }) {
+  email = ops.str(email, 200).toLowerCase();
+  name = ops.str(name, 120);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new UserError('Bitte eine gültige E-Mail-Adresse eingeben.');
+  if (!name) throw new UserError('Bitte einen Namen eingeben.');
+  if (!['owner', 'member'].includes(role)) role = 'member';
+  const ex = (await c.query('SELECT * FROM users WHERE lower(email)=$1', [email])).rows[0];
+  let tempPw = null, userId;
+  if (ex) {
+    userId = ex.id;
+    const has = (await c.query('SELECT 1 FROM memberships WHERE user_id=$1 AND company_id=$2', [userId, ctx.company.id])).rows.length;
+    if (has) throw new UserError('Diese Person hat bereits Zugang zu dieser Firma.');
+  } else {
+    tempPw = A.tempPassword();
+    userId = (await c.query('INSERT INTO users(email, name, password_hash, must_change_pw) VALUES ($1,$2,$3,true) RETURNING id',
+      [email, name, A.hashPassword(tempPw)])).rows[0].id;
+  }
+  await c.query('INSERT INTO memberships(user_id, company_id, role) VALUES ($1,$2,$3)', [userId, ctx.company.id, role]);
+  await ops.audit(c, ctx, `Zugang für ${email} angelegt (${role === 'owner' ? 'Inhaber' : 'Mitarbeiter'})`);
+  return { userId, tempPassword: tempPw, existing: !!ex };
+}
+
+app.post('/api/users', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  res.json(await tx(c => addUserToCompany(c, ctxOf(req), req.body)));
+}));
+
+async function assertMember(companyId, userId) {
+  const r = await q('SELECT m.role, u.email, u.is_platform_admin FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=$1 AND m.user_id::text=$2', [companyId, userId]);
+  if (!r.rows.length) throw new UserError('Person nicht gefunden.', 404);
+  return r.rows[0];
+}
+async function ownerCount(companyId) {
+  return (await q(`SELECT count(*)::int AS n FROM memberships WHERE company_id=$1 AND role='owner'`, [companyId])).rows[0].n;
+}
+
+app.post('/api/users/:id/reset', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  const m = await assertMember(req.company.id, req.params.id);
+  if (m.is_platform_admin && !req.user.is_platform_admin) throw new UserError('Dieser Zugang kann hier nicht zurückgesetzt werden.', 403);
+  // Wer in mehreren Firmen ist, darf nur von einem Plattform-Admin zurückgesetzt werden.
+  const other = (await q('SELECT count(*)::int AS n FROM memberships WHERE user_id::text=$1 AND company_id<>$2', [req.params.id, req.company.id])).rows[0].n;
+  if (other > 0 && !req.user.is_platform_admin) throw new UserError('Diese Person hat Zugang zu weiteren Firmen. Bitte den Administrator fragen.', 403);
+  const pw = A.tempPassword();
+  await tx(async c => {
+    await c.query('UPDATE users SET password_hash=$2, must_change_pw=true, failed_logins=0, locked_until=NULL, totp_enabled=false, totp_secret=NULL WHERE id::text=$1', [req.params.id, A.hashPassword(pw)]);
+    await c.query('DELETE FROM sessions WHERE user_id::text=$1', [req.params.id]);
+    await ops.audit(c, ctxOf(req), `Passwort für ${m.email} zurückgesetzt`);
+  });
+  res.json({ tempPassword: pw });
+}));
+
+app.put('/api/users/:id', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  const m = await assertMember(req.company.id, req.params.id);
+  const role = req.body.role === 'owner' ? 'owner' : 'member';
+  if (m.role === 'owner' && role === 'member' && await ownerCount(req.company.id) <= 1) throw new UserError('Es muss mindestens einen Inhaber geben.');
+  await tx(async c => {
+    await c.query('UPDATE memberships SET role=$3 WHERE company_id=$1 AND user_id::text=$2', [req.company.id, req.params.id, role]);
+    await ops.audit(c, ctxOf(req), `Rolle von ${m.email} auf ${role === 'owner' ? 'Inhaber' : 'Mitarbeiter'} gesetzt`);
+  });
+  res.json({ ok: true });
+}));
+
+app.delete('/api/users/:id', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  const m = await assertMember(req.company.id, req.params.id);
+  if (req.params.id === req.user.id) throw new UserError('Du kannst dir nicht selbst den Zugang entziehen.');
+  if (m.role === 'owner' && await ownerCount(req.company.id) <= 1) throw new UserError('Es muss mindestens einen Inhaber geben.');
+  await tx(async c => {
+    await c.query('DELETE FROM memberships WHERE company_id=$1 AND user_id::text=$2', [req.company.id, req.params.id]);
+    await c.query('DELETE FROM sessions WHERE user_id::text=$1 AND company_id=$2', [req.params.id, req.company.id]);
+    await ops.audit(c, ctxOf(req), `Zugang von ${m.email} entfernt`);
+  });
+  res.json({ ok: true });
+}));
+
+// ---------- Beispielfirma ----------
+app.post('/api/demo', requireAuth, wrap(async (req, res) => {
+  const preset = PRESETS[req.body.preset] ? req.body.preset : 'handwerk';
+  const id = await createDemoCompany(req.user, preset, req.ip);
+  await q('UPDATE sessions SET company_id=$2 WHERE token_hash=$1', [req.sessionHash, id]);
+  res.json({ ok: true, companyId: id });
+}));
+
+// ---------- Plattform-Administration ----------
+app.get('/api/admin/companies', requireAuth, requireAdmin, wrap(async (req, res) => {
+  const r = await q(
+    `SELECT co.id, co.name, co.city, co.is_demo, co.created_at,
+            (SELECT count(*)::int FROM memberships m WHERE m.company_id=co.id) AS users,
+            (SELECT count(*)::int FROM customers cu WHERE cu.company_id=co.id) AS customers,
+            (SELECT string_agg(u.email, ', ') FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=co.id AND m.role='owner') AS owners
+       FROM companies co ORDER BY co.is_demo, co.created_at DESC`);
+  res.json({ companies: r.rows });
+}));
+
+app.post('/api/admin/companies', requireAuth, requireAdmin, wrap(async (req, res) => {
+  const name = ops.str(req.body.name, 200);
+  if (!name) throw new UserError('Bitte den Firmennamen eingeben.');
+  const preset = PRESETS[req.body.preset] ? req.body.preset : 'handwerk';
+  const out = await tx(async c => {
+    const co = (await c.query('INSERT INTO companies(name, city, preset) VALUES ($1,$2,$3) RETURNING *', [name, ops.str(req.body.city, 120), preset])).rows[0];
+    const ctx = { company: co, user: req.user, ip: req.ip };
+    await ops.audit(c, ctx, `Firma „${name}“ angelegt`);
+    const u = await addUserToCompany(c, ctx, { name: req.body.ownerName, email: req.body.ownerEmail, role: 'owner' });
+    return { companyId: co.id, ...u };
+  });
+  res.json(out);
+}));
+
+app.post('/api/admin/companies/:id/delete', requireAuth, requireAdmin, wrap(async (req, res) => {
+  const co = (await q('SELECT * FROM companies WHERE id::text=$1', [req.params.id])).rows[0];
+  if (!co) throw new UserError('Firma nicht gefunden.', 404);
+  if (String(req.body.confirm || '').trim() !== co.name) throw new UserError('Zur Bestätigung bitte den Firmennamen genau eintippen.');
+  const inv = (await q(`SELECT count(*)::int AS n FROM documents WHERE company_id=$1 AND type='Rechnung'`, [co.id])).rows[0].n;
+  if (inv > 0 && !co.is_demo) throw new UserError('Diese Firma hat Rechnungen. Wegen der Aufbewahrungspflicht (8 Jahre) kann sie nicht gelöscht werden.');
+  await tx(async c => {
+    await c.query('DELETE FROM documents WHERE company_id=$1', [co.id]);
+    await c.query('DELETE FROM companies WHERE id=$1', [co.id]);
+    await c.query(`INSERT INTO audit_log(user_id, user_label, action, ip) VALUES ($1,$2,$3,$4)`, [req.user.id, req.user.email, `Firma „${co.name}“ gelöscht`, req.ip]);
+  });
+  // verwaiste Nutzer (ohne Firma, kein Admin) deaktivieren
+  await q(`UPDATE users SET active=false WHERE NOT is_platform_admin AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=users.id)`);
+  res.json({ ok: true });
+}));
+
+// ---------- Öffentliches Anfrageformular (Website) ----------
+const leadLimiter = A.rateLimiter(5, 10 * 60e3);
+app.use('/api/public', (req, res, next) => {
+  res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Allow-Headers': 'Content-Type' });
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+async function publicCompany(key) {
+  return (await q('SELECT * FROM companies WHERE public_key=$1', [String(key || '')])).rows[0];
+}
+app.get('/api/public/form/:key', wrap(async (req, res) => {
+  const co = await publicCompany(req.params.key);
+  if (!co) return res.status(404).json({ error: 'Formular nicht gefunden.' });
+  const s = await q('SELECT id, name, price, unit FROM services WHERE company_id=$1 ORDER BY position, name', [co.id]);
+  res.json({ name: co.name, city: co.city, hero: co.website_hero || PRESETS[co.preset]?.hero || '', services: s.rows });
+}));
+app.post('/api/public/lead/:key', wrap(async (req, res) => {
+  if (!leadLimiter(req.ip)) return res.status(429).json({ error: 'Zu viele Anfragen. Bitte später erneut versuchen.' });
+  const co = await publicCompany(req.params.key);
+  if (!co) return res.status(404).json({ error: 'Formular nicht gefunden.' });
+  const b = req.body || {};
+  if (b.website) return res.json({ ok: true }); // Honeypot gegen Bots
+  if (!b.consent) throw new UserError('Bitte der Datenschutzerklärung zustimmen.');
+  if (!ops.str(b.email) && !ops.str(b.phone)) throw new UserError('Bitte E-Mail oder Telefon angeben.');
+  const r = await tx(c => ops.createCustomer(c, { company: co, user: null, ip: req.ip, label: 'Website-Formular' }, {
+    name: b.name || b.contact, contact: b.contact || b.name, email: b.email, phone: b.phone, city: b.city,
+    source: 'Website', consent: true, note: ops.str(b.message, 2000),
+  }, { serviceId: b.serviceId || null, viaWebsite: true }));
+  flushOutbox().catch(() => {});
+  res.json({ ok: true, no: r.customer.no });
+}));
+app.get('/f/:key', wrap(async (req, res) => {
+  const co = await publicCompany(req.params.key);
+  if (!co) return res.status(404).send('Formular nicht gefunden.');
+  const s = await q('SELECT id, name, price, unit FROM services WHERE company_id=$1 ORDER BY position, name', [co.id]);
+  res.type('html').send(renderPublicForm(co, s.rows, PRESETS));
+}));
+
+// ---------- Statische Oberfläche ----------
+app.get('/healthz', wrap(async (req, res) => { await q('SELECT 1'); res.json({ ok: true }); }));
+app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html', maxAge: IS_PROD ? '1h' : 0 }));
+
+// ---------- Fehler ----------
+app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
+  if (err instanceof UserError) return res.status(err.status).json({ error: err.message });
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Ungültige Anfrage.' });
+  if (err.code === '22P02') return res.status(404).json({ error: 'Nicht gefunden.' });
+  console.error('[Fehler]', req.method, req.path, err);
+  res.status(500).json({ error: 'Da ist etwas schiefgelaufen. Bitte noch einmal versuchen.' });
+});
+
+module.exports = { app };
