@@ -12,6 +12,22 @@ const PRESETS = {
     services: [['Privatumzug 3 Zimmer', 2350, 'Pauschal'], ['Firmenumzug', 9800, 'Pauschal'], ['Lagerfläche', 290, 'Monat'], ['Kurierfahrt regional', 120, 'Fahrt']] },
   beratung: { label: 'Beratung & Dienstleistung', desc: 'Agentur, Kanzlei, Coaching', hero: 'Klarer Plan, messbare Ergebnisse',
     services: [['Erstanalyse', 1200, 'Pauschal'], ['Beratungstag', 1480, 'Tag'], ['Retainer', 3500, 'Monat'], ['Workshop Team', 2900, 'Workshop']] },
+  bau: { label: 'Bau & Renovierung', desc: 'Rohbau, Trockenbau, Maler, Fliesen', hero: 'Bauen und Renovieren, sauber geplant und termintreu',
+    services: [['Malerarbeiten Wohnung', 2400, 'Pauschal'], ['Fliesenarbeiten', 65, 'm²'], ['Trockenbau', 48, 'm²'], ['Stundenlohn Facharbeiter', 58, 'Stunde']] },
+  kfz: { label: 'Kfz & Werkstatt', desc: 'Reparatur, Inspektion, Reifen, Handel', hero: 'Ihre Werkstatt für Inspektion, Reparatur und Reifen',
+    services: [['Inspektion', 289, 'Termin'], ['Reifenwechsel', 49, 'Termin'], ['HU/AU-Vorbereitung', 139, 'Termin'], ['Arbeitsstunde Werkstatt', 98, 'Stunde']] },
+  gastro: { label: 'Gastronomie & Catering', desc: 'Restaurant, Café, Catering, Events', hero: 'Catering und Feiern, die Ihre Gäste begeistern',
+    services: [['Catering pro Person', 38, 'Person'], ['Buffet Firmenfeier', 1900, 'Pauschal'], ['Raummiete Abend', 650, 'Abend'], ['Servicekraft', 32, 'Stunde']] },
+  gesundheit: { label: 'Gesundheit & Pflege', desc: 'Praxis, Pflegedienst, Therapie', hero: 'Persönliche Betreuung, auf die Sie sich verlassen können',
+    services: [['Erstgespräch', 90, 'Termin'], ['Behandlung', 75, 'Termin'], ['Hausbesuch', 110, 'Einsatz'], ['Betreuung', 39, 'Stunde']] },
+  beauty: { label: 'Friseur & Kosmetik', desc: 'Salon, Kosmetik, Nagelstudio', hero: 'Termin buchen und entspannt wieder rausgehen',
+    services: [['Schnitt & Styling', 45, 'Termin'], ['Färben', 85, 'Termin'], ['Kosmetikbehandlung', 69, 'Termin'], ['Gutschein', 50, 'Stück']] },
+  immobilien: { label: 'Immobilien & Verwaltung', desc: 'Makler, Hausverwaltung, Vermietung', hero: 'Ihre Immobilie in guten Händen',
+    services: [['WEG-Verwaltung je Einheit', 28, 'Monat'], ['Mietverwaltung je Einheit', 32, 'Monat'], ['Wertermittlung', 690, 'Pauschal'], ['Vermietungsservice', 1500, 'Pauschal']] },
+  it: { label: 'IT & Software', desc: 'IT-Service, Webdesign, Software', hero: 'IT, die einfach funktioniert',
+    services: [['IT-Betreuung Pauschale', 390, 'Monat'], ['Website-Erstellung', 2900, 'Pauschal'], ['Support-Stunde', 95, 'Stunde'], ['Einrichtung Arbeitsplatz', 180, 'Stück']] },
+  sonstige: { label: 'Sonstige', desc: 'Eigene Leistungen frei eintragen', hero: 'Ihr Ansprechpartner für Qualität und Service',
+    services: [['Leistung pauschal', 500, 'Pauschal'], ['Arbeitsstunde', 60, 'Stunde'], ['Anfahrt', 35, 'Einsatz']] },
 };
 
 const SOURCES = ['Website', 'Google', 'Empfehlung', 'Terminbuchung', 'WhatsApp', 'Telefon'];
