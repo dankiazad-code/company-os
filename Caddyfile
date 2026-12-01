@@ -2,3 +2,8 @@
 	encode zstd gzip
 	reverse_proxy app:3000
 }
+
+# Aufruf per IP-Adresse: weiter zur richtigen Adresse
+http:// {
+	redir https://{$DOMAIN}{uri}
+}

@@ -1,0 +1,45 @@
+#cloud-config
+# Company OS: richtet einen frischen Hetzner-Server (Ubuntu 24.04) vollständig ein.
+# In der Hetzner Console beim Erstellen des Servers unter "Cloud config" einfügen.
+# Vorher ADMIN_PASSWORT unten ersetzen (mind. 10 Zeichen, Buchstaben und Ziffern).
+# Ablauf: Updates, Docker, Firewall, Code von GitHub, Start mit HTTPS. Dauert etwa 5 Minuten.
+# Adresse danach: https://<IP mit Bindestrichen>.sslip.io (Aufruf über die reine IP leitet dorthin weiter).
+
+package_update: true
+package_upgrade: true
+packages: [git, ufw, unattended-upgrades]
+
+write_files:
+  - path: /root/company-os-setup.sh
+    permissions: "0700"
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      exec > >(tee -a /var/log/company-os-setup.log) 2>&1
+      REPO="https://github.com/dankiazad-code/company-os.git"
+      ADMIN_EMAIL="admin@company-os.local"
+      ADMIN_PASSWORD="ADMIN_PASSWORT"
+
+      curl -fsSL https://get.docker.com | sh
+      ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp && ufw --force enable
+
+      # 2 GB Auslagerungsspeicher als Reserve
+      if [ ! -f /swapfile ]; then fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab; fi
+
+      git clone "$REPO" /opt/company-os
+      cd /opt/company-os
+      IP=$(curl -fsS http://169.254.169.254/hetzner/v1/metadata/public-ipv4)
+      cat > .env <<ENV
+      DOMAIN=${IP//./-}.sslip.io
+      DB_PASSWORD=$(openssl rand -hex 24)
+      ADMIN_EMAIL=${ADMIN_EMAIL}
+      ADMIN_NAME=Azad
+      ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      BACKUP_KEEP_DAYS=30
+      ENV
+      chmod 600 .env
+      docker compose up -d --build
+      echo "FERTIG: https://${IP//./-}.sslip.io"
+
+runcmd:
+  - [bash, /root/company-os-setup.sh]
