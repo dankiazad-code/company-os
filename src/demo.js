@@ -47,9 +47,11 @@ async function createDemoCompany(user, presetKey, ip) {
     const rand = rng(42);
     const DAY = ops.DAY;
     const now = Date.now();
+    // Branchen mit eigenen Beispielkunden (z. B. Lebensmittel-Großhandel) nutzen diese statt der allgemeinen Liste.
+    const base = P.customers ? [] : SAMPLE_CUSTOMERS;
     const people = [
-      ...SAMPLE_CUSTOMERS,
-      ...MORE.map(([name, contact, city]) => ({
+      ...base,
+      ...(P.customers || MORE).map(([name, contact, city]) => ({
         name, contact, city, source: ['Website', 'Google', 'Empfehlung', 'Telefon', 'WhatsApp', 'Terminbuchung'][Math.floor(rand() * 6)],
         email: contact.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i').replace(/ş/g, 's').replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '') + '@beispiel.de',
         phone: '0221 ' + String(100 + Math.floor(rand() * 899)) + ' ' + String(1000 + Math.floor(rand() * 8999)),
@@ -71,7 +73,7 @@ async function createDemoCompany(user, presetKey, ip) {
       const { customer: cu } = await ops.createCustomer(c, ctx, { ...p, consent: rand() > 0.2 }, { at: t0 });
       await c.query('UPDATE activity_log SET created_at=$2 WHERE company_id=$1 AND created_at > now() - interval \'1 minute\'', [co.id, t0]);
       await c.query('UPDATE audit_log SET created_at=$2 WHERE company_id=$1 AND created_at > now() - interval \'1 minute\'', [co.id, t0]);
-      const qty = svc.unit === 'Monat' ? 3 : svc.unit === 'Termin' || svc.unit === 'Einsatz' ? 1 + Math.floor(rand() * 3) : 1;
+      const qty = svc.unit === 'Monat' ? 3 : svc.unit === 'Termin' || svc.unit === 'Einsatz' || svc.unit === 'Palette' || svc.unit === 'Lieferung' ? 1 + Math.floor(rand() * 3) : svc.unit === 'Karton' ? 10 * (1 + Math.floor(rand() * 5)) : 1;
       const offer = await ops.createDoc(c, ctx, 'Angebot', cu, { service: svc.name, unit: svc.unit, qty, price: svc.price, status: 'Entwurf', at: t0 });
       await L(2, `Angebotsentwurf ${offer.no} über ${ops.eur(offer.gross)} für ${cu.name} vorbereitet, wartet auf Freigabe`, t0);
 
