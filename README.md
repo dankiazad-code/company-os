@@ -19,6 +19,13 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Nach 3 Tagen wird automatisch nachgefasst.
   - Nach 14 Tagen geht eine Zahlungserinnerung raus. Ab 28 Tagen wartet die 2. Mahnung auf Freigabe.
   - Die Fristen prüft der Server alle 10 Minuten.
+- **Lager und Versand**:
+  - Artikel mit Verpackungseinheit (z. B. Karton zu 12 Gläsern), Charge und Mindesthaltbarkeit, Lagerplätze, Lager-Team.
+  - Einkaufsbestellung, Wareneingang mit Einlagerung, Bestand je Platz mit „reserviert“ und „frei“.
+  - Je Kundenauftrag: Ware zuteilen, Entnahme bestätigen, Lieferschein, Übergabe an den Fahrer (Abholnachweis), Zustellung bestätigen.
+  - Die Auftragsverfolgung zeigt auf jeder Station, wer gehandelt hat, welche Menge wo liegt und welcher Beleg dazugehört.
+  - Doppelt gesendete Buchungen, Nachdruck und doppelte Übergabe verändern den Bestand nicht (Test `test/lager.test.js`).
+- **Musterlauf für Vorführungen** (Administration → „Musterlauf Oliven anlegen“): legt die Musterfirma „Musterhandel West · Demo“, den Kundenauftrag über 4 Kartons und einen Gast-Zugang (Rolle Mitarbeiter) in einem Schritt an. Erneutes Anlegen ersetzt die alte Musterfirma.
 - **Postausgang**: Jede E-Mail an Kunden wird gespeichert. Mit eingerichtetem Mailserver gehen sie automatisch raus. Ohne Mailserver bleiben sie sichtbar und lassen sich im Mailprogramm öffnen.
 - **Website-Formular**:
   - Öffentlicher Link `/f/<schlüssel>` und Einbettungscode für die eigene Website.
@@ -33,7 +40,7 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 
 ## Was es (noch) nicht kann
 
-- Je Beleg eine Position. Mehrere Positionen pro Angebot kommen als Nächstes.
+- Je Beleg eine Position. Mehrere Positionen pro Angebot kommen als Nächstes. Im Lager heißt das: ein Artikel je Auftrag, keine Teillieferungen.
 - Keine E-Rechnung (ZUGFeRD/XRechnung) und kein automatischer Bankabgleich. Zahlungen bucht man mit „Zahlung buchen“.
 - Kein Logo-Upload.
 

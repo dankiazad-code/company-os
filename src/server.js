@@ -8,7 +8,9 @@ const ops = require('./ops');
 const { PRESETS, FLOWS, SOURCES } = require('./catalog');
 const { mailConfigured, flushOutbox } = require('./mail');
 const { createDemoCompany } = require('./demo');
-const { renderDocument, renderPublicForm } = require('./render');
+const { renderDocument, renderPublicForm, renderWarehouseDoc } = require('./render');
+const L = require('./lager');
+const { createMusterlauf } = require('./muster');
 const QR = require('qrcode');
 
 const { q, tx } = db;
@@ -364,6 +366,40 @@ app.get('/doc/:id', wrap(async (req, res) => {
   res.type('html').send(renderDocument(co, d, cu));
 }));
 
+// ---------- Lager und Versand ----------
+app.get('/api/lager', requireAuth, requireCompany, wrap(async (req, res) => {
+  res.json(await L.overview(db.pool, req.company));
+}));
+const lagerPost = (path, fn) => app.post(path, requireAuth, requireCompany, wrap(async (req, res) => {
+  const r = await tx(c => fn(c, ctxOf(req), req.params.id, req.body || {}));
+  res.json(r && r.message ? r : { ok: true, ...(r || {}) });
+}));
+lagerPost('/api/lager/articles', (c, ctx, _, b) => L.addArticle(c, ctx, b).then(a => ({ message: `Artikel ${a.sku} angelegt. Er steht jetzt auch in der Preisliste.`, id: a.id })));
+lagerPost('/api/lager/locations', (c, ctx, _, b) => L.addLocation(c, ctx, b).then(l => ({ message: `Lagerplatz ${l.code} angelegt.`, id: l.id })));
+lagerPost('/api/lager/staff', (c, ctx, _, b) => L.addStaff(c, ctx, b).then(s => ({ message: `${s.name} ist im Lager-Team.`, id: s.id })));
+lagerPost('/api/lager/purchase-orders', (c, ctx, _, b) => L.addPurchaseOrder(c, ctx, b).then(p => ({ message: `Einkaufsbestellung ${p.no} angelegt.`, id: p.id })));
+lagerPost('/api/lager/purchase-orders/:id/receive', (c, ctx, id, b) => L.receive(c, ctx, id, b));
+lagerPost('/api/lager/orders/:id', (c, ctx, id, b) => L.setOrderArticle(c, ctx, id, b).then(() => ({ message: 'Lieferangaben gespeichert.' })));
+lagerPost('/api/lager/orders/:id/allocate', (c, ctx, id, b) => L.allocate(c, ctx, id, b));
+lagerPost('/api/lager/picks/:id/confirm', (c, ctx, id, b) => L.confirmPick(c, ctx, id, b));
+lagerPost('/api/lager/picks/:id/delivery-note', (c, ctx, id, b) => L.createDeliveryNote(c, ctx, id, b));
+lagerPost('/api/lager/delivery-notes/:id/handover', (c, ctx, id, b) => L.handOver(c, ctx, id, b));
+lagerPost('/api/lager/delivery-notes/:id/delivered', (c, ctx, id, b) => L.confirmDelivery(c, ctx, id, b));
+
+// Druckansichten: Lieferschein (ls), Abholnachweis (wa), Eingangsbeleg (we), Entnahmeauftrag (pl)
+app.get('/lager/:kind/:id', wrap(async (req, res) => {
+  await loadSession(req);
+  if (!req.user || !req.sessionCompanyId) return res.redirect('/');
+  const co = (await q(`SELECT co.* FROM companies co WHERE co.id=$1 AND (EXISTS (SELECT 1 FROM memberships m WHERE m.company_id=co.id AND m.user_id=$2) OR $3)`,
+    [req.sessionCompanyId, req.user.id, req.user.is_platform_admin])).rows[0];
+  if (!co) return res.status(403).send('Kein Zugriff.');
+  const kind = req.params.kind;
+  if (!['ls', 'wa', 'we', 'pl'].includes(kind)) return res.status(404).send('Nicht gefunden.');
+  const html = await renderWarehouseDoc(db.pool, co, kind, req.params.id).catch(() => null);
+  if (!html) return res.status(404).send('Beleg nicht gefunden.');
+  res.type('html').send(html);
+}));
+
 // ---------- Postausgang ----------
 app.post('/api/outbox/:id/manual', requireAuth, requireCompany, wrap(async (req, res) => {
   const r = await q(`UPDATE outbox SET status='gesendet', sent_at=now(), error='von Hand versendet' WHERE id::text=$1 AND company_id=$2 AND status IN ('ohne_versand','fehler') RETURNING subject`,
@@ -513,6 +549,12 @@ app.post('/api/admin/companies', requireAuth, requireAdmin, wrap(async (req, res
     const u = await addUserToCompany(c, ctx, { name: req.body.ownerName, email: req.body.ownerEmail, role: 'owner' });
     return { companyId: co.id, ...u };
   });
+  res.json(out);
+}));
+
+// Musterlauf für die Vorführung: Musterfirma, Kundenauftrag und Gast-Zugang in einem Schritt
+app.post('/api/admin/musterlauf', requireAuth, requireAdmin, wrap(async (req, res) => {
+  const out = await tx(c => createMusterlauf(c, { user: req.user, ip: req.ip }, { guestEmail: req.body.guestEmail, guestName: req.body.guestName }, addUserToCompany));
   res.json(out);
 }));
 

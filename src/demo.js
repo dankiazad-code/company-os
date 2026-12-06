@@ -25,7 +25,7 @@ async function createDemoCompany(user, presetKey, ip) {
   return tx(async c => {
     // Alte Beispielfirma dieses Nutzers ersetzen
     const old = await c.query(
-      `SELECT co.id FROM companies co JOIN memberships m ON m.company_id=co.id AND m.user_id=$1 WHERE co.is_demo`, [user.id]);
+      `SELECT co.id FROM companies co JOIN memberships m ON m.company_id=co.id AND m.user_id=$1 WHERE co.is_demo AND co.wh_style <> 'muster'`, [user.id]);
     for (const o of old.rows) {
       const others = (await c.query('SELECT count(*)::int AS n FROM memberships WHERE company_id=$1 AND user_id<>$2', [o.id, user.id])).rows[0].n;
       if (others === 0) {

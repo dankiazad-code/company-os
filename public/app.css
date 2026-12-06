@@ -257,3 +257,22 @@ pre.json{font-family:var(--f-mono);font-size:12px;background:var(--surface-2);bo
 .btn.danger.solid{background:var(--crit);border-color:var(--crit);color:#fff}
 [hidden]{display:none!important}
 td.num{white-space:nowrap}
+/* Lager & Versand: Auftragsverfolgung */
+tr.sel td{background:var(--accent-soft)}
+.trace{border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;margin:4px 0 16px;background:var(--surface-2)}
+.trace-head{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+.trace-head h2{font-size:19px;margin:2px 0}
+.answer{margin:14px 0 6px;padding:12px 14px;border-radius:10px;background:var(--auto-soft);font-size:15px;line-height:1.45}
+.answer span{display:block;font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--auto);margin-bottom:2px}
+.stations{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px}
+.stations li{display:flex;gap:12px;align-items:center;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface)}
+.stations li .s{flex:0 0 26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12.5px;font-weight:600;background:var(--surface-2);color:var(--fg-3);border:1px solid var(--line)}
+.stations li.done .s{background:var(--auto);border-color:var(--auto);color:#fff}
+.stations li.cur{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.stations li.cur .s{background:var(--accent);border-color:var(--accent);color:#fff}
+.stations li:not(.done):not(.cur){opacity:.62}
+.stations .grow{flex:1;min-width:0}
+.stations .grow>b{display:block;font-weight:600}
+.stations .who{display:block;font-size:12.5px;color:var(--fg-2)}
+.stations .d{font-size:13px;margin-top:2px}
+@media (max-width:720px){.stations li{flex-wrap:wrap}.stations .row-actions{width:100%;justify-content:flex-start}}

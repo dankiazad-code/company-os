@@ -148,11 +148,16 @@ async function createDoc(c, ctx, type, cu, x) {
   const rate = ctx.company.small_business ? 0 : Number(ctx.company.vat_rate);
   const vat = r2(amount * rate / 100);
   const due = type === 'Rechnung' ? new Date(at.getTime() + 14 * DAY) : null;
+  // Lagerartikel erkennen: Leistungen aus der Preisliste heißen „Artikelnummer · Bezeichnung“
+  // Lieferhinweis aus der Kundennotiz übernehmen („Lieferhinweis: …“), sofern keiner mitkommt
+  if (!x.ship_hint && cu.note) { const m = String(cu.note).match(/Lieferhinweis:\s*([^\n]+)/i); if (m) x = { ...x, ship_hint: m[1].trim() }; }
+  const art = (await c.query(`SELECT id FROM articles WHERE company_id=$1 AND ($2 = sku OR $2 LIKE sku || ' ·%') ORDER BY length(sku) DESC LIMIT 1`,
+    [ctx.company.id, str(x.service, 300)])).rows[0];
   const r = await c.query(
-    `INSERT INTO documents(company_id, no, type, customer_id, service, unit, qty, price, amount, vat_rate, vat, gross, status, date, due, from_no, created_by, created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$14) RETURNING *`,
+    `INSERT INTO documents(company_id, no, type, customer_id, service, unit, qty, price, amount, vat_rate, vat, gross, status, date, due, from_no, created_by, created_at, article_id, ship_hint)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$14,$18,$19) RETURNING *`,
     [ctx.company.id, no, type, cu.id, str(x.service, 300), str(x.unit || 'Pauschal', 40), qty, price, amount, rate, vat, r2(amount + vat),
-      x.status, at, due, x.from || null, ctx.user ? ctx.user.id : null]);
+      x.status, at, due, x.from || null, ctx.user ? ctx.user.id : null, art ? art.id : null, str(x.ship_hint, 300)]);
   return r.rows[0];
 }
 
@@ -209,7 +214,7 @@ async function docAction(c, ctx, id, action) {
     await setStage(c, cu, 'Auftrag');
     await audit(c, ctx, `Angebot ${d.no} als angenommen markiert`);
     if (await flowOn(c, co.id, 4)) {
-      const ab = await createDoc(c, ctx, 'Auftrag', cu, { service: d.service, unit: d.unit, qty: d.qty, price: d.price, status: 'in Arbeit', from: d.no });
+      const ab = await createDoc(c, ctx, 'Auftrag', cu, { service: d.service, unit: d.unit, qty: d.qty, price: d.price, status: 'in Arbeit', from: d.no, ship_hint: d.ship_hint });
       let note = '';
       if (cu.email && !cu.anonymized) {
         const m = await queueMail(c, co, { to: cu.email, customerId: cu.id, documentId: ab.id, flow: 4,
