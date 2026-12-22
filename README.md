@@ -234,6 +234,7 @@ Aufbau:
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
 | `src/nachbestellung.js` | Bestand je Artikel, Bestellvorschläge, Freigabe |
 | `src/portal.js`, `public/portal.*` | Kundenportal |
+| `src/regal.js` | Vermietete Regalplätze: Verträge, Belegung, Monatsmiete |
 | `src/ablauf.js` | Warnung vor ablaufender Ware, Ausbuchung |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
 | `src/chatbot.js` | Website-Chatbot |
