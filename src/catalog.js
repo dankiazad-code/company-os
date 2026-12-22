@@ -49,12 +49,16 @@ const FLOWS = [
   { id: 2, name: 'Angebotsentwurf vorbereiten', trig: 'Neue Anfrage mit gewählter Leistung', act: 'Entwurf aus der Preisliste, wartet auf deine Freigabe' },
   { id: 3, name: 'Nachfassen', trig: 'Angebot 3 Tage ohne Antwort', act: 'Freundliche Nachfrage per E-Mail an den Kunden' },
   { id: 4, name: 'Auftrag starten', trig: 'Angebot angenommen', act: 'Auftrag anlegen, Auftragsbestätigung per E-Mail' },
-  { id: 5, name: 'Rechnung stellen', trig: 'Auftrag erledigt', act: 'Rechnung erzeugen, Zahlungsziel 14 Tage, per E-Mail senden' },
-  { id: 6, name: 'Zahlung zuordnen', trig: 'Zahlung gebucht', act: 'Rechnung als bezahlt markieren, Umsatz aktualisieren' },
-  { id: 7, name: 'Mahnwesen', trig: 'Rechnung 14 / 28 Tage offen', act: 'Zahlungserinnerung per E-Mail, ab 28 Tagen 2. Mahnung nur mit Freigabe' },
+  { id: 5, name: 'Rechnung stellen', trig: 'Ware zugestellt und ohne offene Abweichung, oder Auftrag erledigt', act: 'Rechnung über die angenommene Menge mit eurem Zahlungsziel, per E-Mail senden' },
+  { id: 6, name: 'Zahlung zuordnen', trig: 'Zahlung gebucht', act: 'Teilzahlung abziehen oder Rechnung als bezahlt markieren' },
+  { id: 7, name: 'Mahnwesen', trig: 'Rechnung über das Zahlungsziel hinaus offen', act: 'Zahlungserinnerung per E-Mail, danach 1. und 2. Mahnung nur mit Freigabe' },
   { id: 8, name: 'Bewertung anfragen', trig: 'Rechnung bezahlt', act: 'Dankes-E-Mail mit Link zur Google-Bewertung' },
   { id: 9, name: 'Steuerberater-Export', trig: 'Klick auf Monatsexport', act: 'Rechnungsliste als CSV für die Kanzlei' },
   { id: 10, name: 'Wochenüberblick', trig: 'Immer aktuell im Cockpit', act: 'Umsatz, offene Posten, neue Anfragen der Woche' },
+  { id: 11, name: 'Nachbestellung vorschlagen', trig: 'Verfügbare Ware erreicht den eingestellten Meldebestand', act: 'Bestellvorschlag mit Menge und Lieferant, wartet auf deine Freigabe' },
+  { id: 12, name: 'Vor Ablauf warnen', trig: 'Mindesthaltbarkeit einer Charge läuft bald ab', act: 'Warnung im Cockpit: ab 30 Tagen (je Artikel einstellbar), noch einmal bei 7 Tagen und bei abgelaufener Ware' },
+  { id: 15, name: 'Regalmiete vorbereiten', trig: 'Neuer Monat beginnt und Regalplätze sind vermietet', act: 'Mietrechnung je Mieter ausrechnen, wartet auf deine Freigabe' },
+  { id: 50, name: 'Touren vorschlagen', trig: 'Werktags ab 16 Uhr, wenn Fahrzeuge und offene Lieferungen da sind', act: 'Touren für den nächsten Werktag als Entwurf, wartet auf deine Freigabe' },
 ];
 
 // Erfundene Beispielkunden, nur für die Beispielfirma.

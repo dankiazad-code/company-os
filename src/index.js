@@ -3,7 +3,13 @@
 const db = require('./db');
 const A = require('./auth');
 const ops = require('./ops');
+const N = require('./nachbestellung');
+const X = require('./ablauf');
 const { flushOutbox } = require('./mail');
+const team = require('./team');
+const schulung = require('./schulung');
+const push = require('./push');
+const mobil = require('./mobil');
 
 async function bootstrapAdmin() {
   const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -20,14 +26,22 @@ async function bootstrapAdmin() {
 
 // Zeitregeln für alle Firmen; jede Firma in eigener Transaktion.
 async function runAllTimedRules() {
-  const cos = (await db.q('SELECT * FROM companies')).rows;
+  const cos = (await db.q('SELECT * FROM companies WHERE demo_expires_at IS NULL')).rows;
   let n = 0;
   for (const co of cos) {
-    try { n += await db.tx(c => ops.runTimedRules(c, { company: co, user: null, label: 'Automatik' })); }
-    catch (e) { console.error('[automatik]', co.id, e.message); }
+    try {
+      const ctx = { company: co, user: null, label: 'Automatik' };
+      n += await db.tx(async c => await ops.runTimedRules(c, ctx) + await N.check(c, ctx) + await X.check(c, ctx));
+    } catch (e) { console.error('[automatik]', co.id, e.message); }
+    try { n += await db.tx(c => require('./touren').autoPlan(c, { company: co, user: null, label: 'Automatik' })); } catch (e) { console.error('[touren]', co.id, e.message); }
   }
-  // Abgelaufene Sitzungen aufräumen
+  await mobil.cleanup(db);
+  // Abgelaufene Demo-Besuche und Sitzungen aufräumen
+  await db.tx(c => require('./besuch').cleanUp(c)).catch(e => console.error('[demo]', e.message));
   await db.q('DELETE FROM sessions WHERE expires_at < now()');
+  await require('./chatbot').purge(db.pool);
+  await team.purgeSick(db.pool);
+  await schulung.cleanFiles();
   return n;
 }
 
@@ -40,6 +54,7 @@ async function main() {
   const every = Number(process.env.RULES_INTERVAL_MIN || 10) * 60e3;
   setTimeout(() => runAllTimedRules().catch(e => console.error(e)), 5000);
   setInterval(() => runAllTimedRules().catch(e => console.error(e)), every);
+  setInterval(() => push.flush().catch(e => console.error('[push]', e.message)), 10e3);
   setInterval(() => flushOutbox().catch(e => console.error('[mail]', e.message)), 60e3);
 }
 

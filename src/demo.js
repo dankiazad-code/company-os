@@ -4,6 +4,7 @@
 // E-Mails einer Beispielfirma werden nie verschickt (Status "ohne_versand").
 const { tx } = require('./db');
 const ops = require('./ops');
+const R = require('./regal');
 const { PRESETS, SAMPLE_CUSTOMERS } = require('./catalog');
 
 const MORE = [
@@ -19,6 +20,35 @@ const MORE = [
 
 // Reproduzierbarer Zufall, damit die Beispielfirma immer gleich aussieht.
 function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32); }
+
+// Vermietete Regalplätze für die Lebensmittel-Beispielfirma: Vormonate bezahlt, der laufende Monat wartet auf Freigabe
+async function sampleRentals(c, ctx) {
+  const co = ctx.company, t = R.today();
+  await R.addLocations(c, ctx, { prefix: 'R-', from: 1, to: 16, name: 'Halle 2, Palettenregal' });
+  const loc = async (a, b) => (await c.query('SELECT id FROM locations WHERE company_id=$1 AND code BETWEEN $2 AND $3', [co.id, a, b])).rows.map(x => x.id);
+  const list = [
+    ['Beispiel Feinkost GmbH', 'Köln', 'R-01', 'R-05', -3, 'Konserven auf Europaletten'],
+    ['Muster Getränkevertrieb', 'Hürth', 'R-06', 'R-08', -2, 'Getränkekisten', 1],
+    ['Beispiel Naturkost eG', 'Bonn', 'R-10', 'R-11', 1, 'Trockenware'],
+  ];
+  for (const [name, city, a, b, begin, goods, last] of list) {
+    const start = R.monthStart(t, begin), at = new Date(Math.min(Date.parse(start) - 10 * ops.DAY, Date.now() - ops.DAY));
+    const { customer } = await ops.createCustomer(c, ctx, { name, city, street: 'Musterstraße 1', source: 'Telefon' }, { at });
+    const { id } = await R.createRental(c, ctx, { customer_id: customer.id, location_ids: await loc(a, b), price: 18, start_date: start, end_date: last ? R.monthEnd(t, last) : '', goods });
+    const past = async when => {
+      await c.query(`UPDATE activity_log SET created_at=$2 WHERE company_id=$1 AND created_at > now() - interval '1 minute'`, [co.id, when]);
+      await c.query(`UPDATE audit_log SET created_at=$2 WHERE company_id=$1 AND created_at > now() - interval '1 minute'`, [co.id, when]);
+    };
+    await past(at);
+    for (let m = begin; m < 0; m++) {
+      const when = new Date(R.monthStart(t, m) + 'T09:00:00Z');
+      const { document: d } = await R.bill(c, ctx, id, when), paid = new Date(when.getTime() + 8 * ops.DAY);
+      await past(when);
+      await c.query(`UPDATE documents SET status='bezahlt', paid=gross, paid_at=$2 WHERE id=$1`, [d.id, paid]);
+      await c.query('INSERT INTO payments(company_id, document_id, amount, paid_at, created_by) VALUES ($1,$2,$3,$4,$5)', [co.id, d.id, d.gross, paid, ctx.user.id]);
+    }
+  }
+}
 
 async function createDemoCompany(user, presetKey, ip) {
   const P = PRESETS[presetKey];
@@ -42,6 +72,10 @@ async function createDemoCompany(user, presetKey, ip) {
     const services = [];
     for (const [i, [name, price, unit]] of P.services.entries()) {
       services.push((await c.query('INSERT INTO services(company_id, name, price, unit, position) VALUES ($1,$2,$3,$4,$5) RETURNING *', [co.id, name, price, unit, i])).rows[0]);
+    }
+    // Erfundene Einkaufspreise, damit die Gewinn-Auswertung etwas zeigt
+    for (const [i, x] of services.entries()) {
+      await c.query(`INSERT INTO cost_prices(company_id, service, valid_from, price, created_by) VALUES ($1,$2,'2020-01-01',$3,$4)`, [co.id, x.name, ops.r2(x.price * [0.62, 0.81, 0.54, 0.73][i % 4]), user.id]);
     }
     const ctx = { company: co, user, ip, silent: true };
     const rand = rng(42);
@@ -102,13 +136,23 @@ async function createDemoCompany(user, presetKey, ip) {
       await c.query(`UPDATE customers SET stage='Kunde' WHERE id=$1`, [cu.id]);
       await L(5, `Auftrag ${ab.no} erledigt: Rechnung ${re.no} über ${ops.eur(re.gross)} automatisch erstellt`, tFin);
       // Einige Rechnungen bleiben offen (für Mahnwesen und offene Posten)
-      if (age <= 60 && i % 2 !== 0) continue;
-      if (i === 4 || i === 11) continue;
+      if ((age <= 60 && i % 2 !== 0) || i === 4 || i === 11) {
+        // Die Erinnerung ging damals pünktlich raus; ältere Rechnungen warten jetzt auf die 1. Mahnung
+        const tRem = new Date(re.due.getTime() + 3 * DAY);
+        if (tRem < now - 7 * DAY) {
+          await c.query('UPDATE documents SET reminded=1, dun_at=$2 WHERE id=$1', [re.id, tRem]);
+          await c.query('INSERT INTO dunnings(company_id, document_id, level, open, pay_until, mailed, created_at) VALUES ($1,$2,1,$3,$4,true,$5)', [co.id, re.id, re.gross, new Date(tRem.getTime() + 7 * DAY), tRem]);
+          await L(7, `Zahlungserinnerung zu ${re.no} an ${cu.name} per E-Mail erstellt`, tRem);
+        }
+        continue;
+      }
       const tPaid = new Date(Math.min(tFin.getTime() + (4 + Math.floor(rand() * 14)) * DAY, now - DAY));
-      await c.query(`UPDATE documents SET status='bezahlt', paid_at=$2, reminded=CASE WHEN $2 - date > interval '14 days' THEN 1 ELSE 0 END WHERE id=$1`, [re.id, tPaid]);
+      await c.query(`UPDATE documents SET status='bezahlt', paid=gross, paid_at=$2 WHERE id=$1`, [re.id, tPaid]);
+      await c.query('INSERT INTO payments(company_id, document_id, amount, paid_at, created_by) VALUES ($1,$2,$3,$4,$5)', [co.id, re.id, re.gross, tPaid, user.id]);
       await L(6, `Zahlung ${ops.eur(re.gross)} von ${cu.name} gebucht, ${re.no} bezahlt`, tPaid, true);
       await L(8, `Dankes-E-Mail mit Bewertungslink an ${cu.name} erstellt`, tPaid);
     }
+    if (presetKey === 'lebensmittel') await sampleRentals(c, ctx);
     // Echte Zeitregeln auf den Bestand anwenden (Nachfassen, Zahlungserinnerung)
     await ops.runTimedRules(c, ctx);
     await ops.audit(c, ctx, 'Beispielfirma mit erfundenen Daten angelegt');
