@@ -19,6 +19,7 @@ const besuch = require('./besuch');
 const { importOrders } = require('./import');
 const portal = require('./portal');
 const mobil = require('./mobil');
+const touren = require('./touren');
 const { toCsv } = require('./csv');
 const Bot = require('./chatbot');
 const KI = require('./ki');
@@ -410,6 +411,9 @@ app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (re
   const lief = (await q(`SELECT dn.no AS lieferschein, d.no AS auftrag, dn.ship_to AS lieferanschrift, dn.ship_hint AS lieferhinweis, dn.delivered_at AS zugestellt, dn.received_by AS angenommen_von, dn.deviation_note AS bemerkung
       FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1 ORDER BY dn.created_at`, [cu.id])).rows;
   const ki = (await q(`SELECT created_at AS zeitpunkt, model AS modell, status FROM ai_runs WHERE customer_id=$1 ORDER BY created_at`, [cu.id])).rows;
+  const lz = (await q('SELECT from_min, to_min, unload_min, closed_days FROM delivery_prefs WHERE customer_id=$1', [cu.id])).rows[0];
+  const uhr = m => (m == null ? null : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+  const lieferzeiten = lz ? { annahme_ab: uhr(lz.from_min), annahme_bis: uhr(lz.to_min), dauer_minuten: lz.unload_min, keine_annahme_am: lz.closed_days.map(d => ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'][d]) } : null;
   const portalZugaenge = (await q('SELECT name, email, created_at AS angelegt, last_login_at AS zuletzt_angemeldet FROM portal_users WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
   const fotos = (await q(`SELECT p.id, p.kind AS art, p.note AS bemerkung, p.created_at AS aufgenommen FROM photos p LEFT JOIN delivery_notes dn ON dn.id=p.delivery_note_id LEFT JOIN documents d ON d.id=dn.order_id
       WHERE p.customer_id=$1 OR d.customer_id=$1 ORDER BY p.created_at`, [cu.id])).rows;
@@ -418,7 +422,7 @@ app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (re
     erstellt: new Date().toISOString(), verantwortlicher: { name: req.company.name, anschrift: `${req.company.street}, ${req.company.zip} ${req.company.city}`.trim(), email: req.company.email },
     person: { kundennummer: cu.no, name: cu.name, ansprechpartner: cu.contact, email: cu.email, telefon: cu.phone, strasse: cu.street, plz: cu.zip, ort: cu.city,
       quelle: cu.source, einwilligung: cu.consent, einwilligung_am: cu.consent_at, notiz: cu.note, angelegt: cu.created_at },
-    belege: docs, lieferungen: lief, emails: mails, kundenportal: portalZugaenge, fotos,
+    belege: docs, lieferungen: lief, lieferzeiten, emails: mails, kundenportal: portalZugaenge, fotos,
     ki_verarbeitung: ki.length ? { dienst: 'Anthropic (Claude API), USA', inhalt: 'Text der Anfrage ohne erkannte Kontaktdaten, Stand der eigenen Belege', vorgaenge: ki } : 'keine',
     zwecke: 'Bearbeitung von Anfragen, Angeboten, Aufträgen und Rechnungen (Art. 6 Abs. 1 lit. b DSGVO); Aufbewahrung von Rechnungen 8 Jahre (§ 147 AO).',
   };
@@ -509,7 +513,8 @@ app.get('/mahnung/:id', wrap(async (req, res) => {
 
 // ---------- Lager und Versand ----------
 app.get('/api/lager', requireAuth, requireCompany, wrap(async (req, res) => {
-  res.json(await L.overview(db.pool, req.company));
+  const [lager, tours] = await Promise.all([L.overview(db.pool, req.company), touren.ofOrders(db.pool, req.company)]);
+  res.json({ ...lager, tours });
 }));
 const lagerPost = (path, fn) => app.post(path, requireAuth, requireCompany, wrap(async (req, res) => {
   const r = await stockTx(req, (c, ctx) => fn(c, ctx, req.params.id, req.body || {}));
@@ -606,6 +611,8 @@ app.put('/api/admin/companies/:id/ki', requireAuth, requireAdmin, wrap(async (re
 // ---------- Schichtplan, Urlaub, Schulung ----------
 app.use('/api/team/trainings', requireAuth, requireCompany, schulung.router);
 app.use('/api/team', requireAuth, requireCompany, team.router);
+// ---------- Tourenplanung ----------
+touren.mount(app, { db, wrap, requireAuth, requireCompany, ctxOf, pageCompany, stockTx });
 // ---------- Handy-App ----------
 mobil.mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf, pageCompany, stockTx, flushOutbox });
 

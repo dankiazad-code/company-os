@@ -154,6 +154,8 @@ async function eraseCustomer(c, ctx, id) {
   // Namen und Bemerkungen aus der Zustellung stehen auch in älteren Aktivitätstexten
   const dns = (await c.query('SELECT dn.id, dn.received_by, dn.deviation_note FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1', [id])).rows;
   await c.query(`UPDATE documents SET dun_hold_note='' WHERE customer_id=$1`, [id]);
+  await c.query('DELETE FROM delivery_prefs WHERE customer_id=$1', [id]);
+  await c.query(`UPDATE tour_orders SET failed_note='(entfernt)' WHERE failed_note<>'' AND order_id IN (SELECT id FROM documents WHERE customer_id=$1)`, [id]);
   const words = [cu.contact, cu.email, cu.phone, ...dns.map(x => x.received_by)].filter(w => w && w.length > 2 && w !== '(entfernt)');
   for (const w of new Set(words)) {
     await c.query(`UPDATE activity_log SET text=replace(text, $2, '(entfernt)') WHERE company_id=$1 AND strpos(text, $2) > 0 AND (strpos(text, $3) > 0 OR EXISTS (
@@ -427,6 +429,7 @@ async function docAction(c, ctx, id, action) {
       if ((await c.query(`SELECT 1 FROM documents WHERE company_id=$1 AND type='Rechnung' AND from_no=$2`, [co.id, d.no])).rows.length) throw new UserError(`Zu ${d.no} gab es schon eine Rechnung. Der Auftrag bleibt bestehen.`, 409);
       if (pick) await c.query('DELETE FROM picks WHERE id=$1', [pick.id]); // Reservierung aufheben
       await c.query(`UPDATE documents SET status='storniert' WHERE id=$1`, [id]);
+      await require('./touren').dropOrder(c, co, id); // von der geplanten Tour nehmen
       await audit(c, ctx, `Auftrag ${d.no} storniert${pick ? `, Reservierung ${pick.no} aufgehoben` : ''}`);
       await log(c, ctx, null, `Auftrag ${d.no} storniert${pick ? ', die reservierte Ware ist wieder frei' : ''}`, true);
       return `Auftrag ${d.no} ist storniert.${pick ? ' Die reservierte Ware ist wieder frei.' : ''}`;

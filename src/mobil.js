@@ -5,6 +5,7 @@ const express = require('express');
 const QR = require('qrcode');
 const ops = require('./ops');
 const L = require('./lager');
+const T = require('./touren');
 const { toCsv } = require('./csv');
 const push = require('./push');
 const { parseCode, normCode } = require('../public/app/codes');
@@ -76,7 +77,7 @@ async function myStaff(c, ctx) {
 // ---------- Aufgaben und Stammdaten für den Startbildschirm ----------
 async function home(db, co, user) {
   const id = co.id, q = (sql, a = [id]) => db.query(sql, a).then(r => r.rows);
-  const [receive, orders, drafts, leads, locations, articles, time] = await Promise.all([
+  const [receive, orders, drafts, leads, locations, articles, time, tours] = await Promise.all([
     q(`SELECT po.id, po.no, po.supplier, po.qty_units, po.expected, po.article_id, a.sku, a.name, a.unit FROM purchase_orders po JOIN articles a ON a.id=po.article_id
         WHERE po.company_id=$1 AND po.status='offen' ORDER BY po.expected NULLS LAST, po.created_at LIMIT 200`),
     q(`SELECT d.id, d.no, cu.name AS customer, d.date, p.status AS pick, dn.no AS dn_no, dn.handed_at, dn.delivered_at, dn.deviation
@@ -90,9 +91,10 @@ async function home(db, co, user) {
     q('SELECT id, code, name, kind FROM locations WHERE company_id=$1 ORDER BY kind, code'),
     q('SELECT id, sku, name, unit, per_unit, base_unit, track_batch FROM articles WHERE company_id=$1 ORDER BY sku'),
     timeState(db, co, user),
+    T.forDriver(db, co, user.id),
   ]);
   const step = o => (o.delivered_at ? (o.deviation === 'offen' ? 'klaeren' : 'fertig') : o.handed_at ? 'zustellen' : o.dn_no ? 'uebergeben' : o.pick === 'gepackt' ? 'lieferschein' : o.pick ? 'packen' : 'zuteilen');
-  return { receive, orders: orders.map(o => ({ id: o.id, no: o.no, customer: o.customer, date: o.date, step: step(o) })), drafts, leads, locations, articles, time };
+  return { receive, orders: orders.map(o => ({ id: o.id, no: o.no, customer: o.customer, date: o.date, step: step(o) })), drafts, leads, locations, articles, time, tours };
 }
 
 async function articleView(db, co, id) {
@@ -127,7 +129,7 @@ async function orderView(db, co, id) {
   const photos = dn ? (await db.query('SELECT id, kind, note, created_at FROM photos WHERE delivery_note_id=$1 ORDER BY created_at', [dn.id])).rows : [];
   if (dn) dn.signatures = (await db.query('SELECT role, name, signed_at FROM signatures WHERE delivery_note_id=$1', [dn.id])).rows;
   return { id: d.id, no: d.no, status: d.status, customer_ref: d.customer_ref, ship_hint: d.ship_hint,
-    customer: { id: cu.id, name: cu.name, street: cu.street, zip: cu.zip, city: cu.city, phone: cu.phone }, lines: await ops.linesOf(db, d.id), pick, dn, photos };
+    customer: { id: cu.id, name: cu.name, street: cu.street, zip: cu.zip, city: cu.city, phone: cu.phone }, lines: await ops.linesOf(db, d.id), pick, dn, photos, tour: (await T.ofOrders(db, co, d.id))[0] || null };
 }
 const like = s => '%' + s.replace(/[\\%_]/g, '\\$&') + '%';
 async function search(db, co, term) {
@@ -417,6 +419,17 @@ const CMDS = {
     }
     return { repeated: r.repeated, message: r.message };
   },
+  // Fahrer lädt seine Tour und fährt los: eine Unterschrift für alle Lieferscheine
+  tourStart: async (c, ctx, b, at) => {
+    const t = (await T.forDriver(c, ctx.company, ctx.user.id)).find(x => x.id === b.tour_id);
+    if (!t) throw new UserError('Diese Tour ist nicht für dich freigegeben. Bitte im Büro nachfragen.', 404);
+    const s = await myStaff(c, ctx);
+    return T.start(c, ctx, t.id, { orders: b.orders, staff_id: s.id, at, each: async (dn, o) => {
+      await sign(c, ctx, dn, 'fahrer', t.driver, b.signature, at);
+      await c.query('UPDATE delivery_notes dn SET handed_at=GREATEST($2::timestamptz, p.picked_at) FROM picks p WHERE dn.id=$1 AND p.id=dn.pick_id', [dn.id, at]);
+    } });
+  },
+  tourFail: (c, ctx, b, at) => T.fail(c, ctx, b.order_id, b.note, at, ctx.user.id),
   clear: async (c, ctx, b) => { const { dn } = await chain(c, ctx.company, b.order_id, true); const r = await L.clearDeviation(c, ctx, dn.id, { note: b.note }); return { repeated: r.repeated, message: r.message }; },
 };
 
@@ -438,9 +451,10 @@ async function run(c, ctx, f) {
 }
 
 // Was das Handy ohne Internet braucht: offene Aufträge mit Entnahmezeilen, Bestände, Barcodes. Kundendaten nur zu offenen Lieferungen.
-async function snapshot(db, co) {
+async function snapshot(db, co, user) {
   const ids = (await db.query(`SELECT d.id FROM documents d JOIN picks p ON p.order_id=d.id LEFT JOIN delivery_notes dn ON dn.pick_id=p.id
-     WHERE d.company_id=$1 AND d.type='Auftrag' AND d.status='in Arbeit' AND dn.delivered_at IS NULL ORDER BY d.date LIMIT 60`, [co.id])).rows;
+     WHERE d.company_id=$1 AND d.type='Auftrag' AND d.status='in Arbeit' AND dn.delivered_at IS NULL
+     ORDER BY EXISTS (SELECT 1 FROM tour_orders x JOIN tours t ON t.id=x.tour_id WHERE x.order_id=d.id AND x.failed_at IS NULL AND t.driver_id=$2 AND t.status='freigegeben') DESC, d.date LIMIT 60`, [co.id, user.id])).rows;
   const orders = [];
   for (const { id } of ids) orders.push(await orderView(db, co, id));
   const [lots, codes] = await Promise.all([L.lots(db, co.id), db.query('SELECT code, article_id FROM article_barcodes WHERE company_id=$1', [co.id])]);
@@ -461,7 +475,7 @@ function mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf
   get('/locations/:id', req => locationView(db.pool, req.company, req.params.id));
   get('/orders/:id', req => orderView(db.pool, req.company, req.params.id));
   get('/customers/:id', req => customerView(db.pool, req.company, req.params.id));
-  get('/snapshot', req => snapshot(db.pool, req.company));
+  get('/snapshot', req => snapshot(db.pool, req.company, req.user));
   act('delete', '/articles/:id/barcodes/:code', (c, ctx, b, req) => removeBarcode(c, ctx, req.params.id, req.params.code));
   app.post('/api/app/do', ...guard, wrap(async (req, res) => {
     // wie im Büro: Nachbestellung prüfen, und eine Zustellung kann die Rechnung auslösen

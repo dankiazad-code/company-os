@@ -33,6 +33,7 @@ async function runAllTimedRules() {
       const ctx = { company: co, user: null, label: 'Automatik' };
       n += await db.tx(async c => await ops.runTimedRules(c, ctx) + await N.check(c, ctx) + await X.check(c, ctx));
     } catch (e) { console.error('[automatik]', co.id, e.message); }
+    try { n += await db.tx(c => require('./touren').autoPlan(c, { company: co, user: null, label: 'Automatik' })); } catch (e) { console.error('[touren]', co.id, e.message); }
   }
   await mobil.cleanup(db);
   // Abgelaufene Demo-Besuche und Sitzungen aufräumen

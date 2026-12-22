@@ -131,15 +131,25 @@
   // ---------- Gespeicherter Stand plus noch nicht gesendete Buchungen ----------
   const pending = () => S.queue.filter(q => mine(q) && !q.error);
   const NEXT = { pick: 'lieferschein', deliveryNote: 'uebergeben', handover: 'zustellen', delivered: 'fertig', clear: 'fertig' };
+  const keepOrders = (t, fn) => { for (const s of t.stops) { s.orders = s.orders.filter(fn); s.done = s.orders.every(x => x.delivered_at); } t.stops = t.stops.filter(s => s.orders.length); };
   function home() {
     if (!S.home) return null;
-    const h = structuredClone(S.home);
+    const h = structuredClone(S.home); h.tours = h.tours || [];
     for (const { type, body: b, at } of pending()) {
       if (type === 'clock') {
         const t = h.time;
         if (t.state === 'arbeit' && b.action !== 'in') t.workedMs += Math.max(0, new Date(at) - t.loaded);
         if (t.state === 'pause' && b.action === 'in') t.breakMs += Math.max(0, new Date(at) - new Date(t.since));
         t.state = { in: 'arbeit', pause: 'pause', out: 'frei' }[b.action]; t.since = b.action === 'out' ? null : at; t.loaded = +new Date(at);
+      }
+      if (type === 'tourStart') {
+        const t = h.tours.find(x => x.id === b.tour_id), on = new Set(b.orders.map(x => x.id));
+        for (const x of h.orders) if (on.has(x.id)) x.step = 'zustellen';
+        if (t) { Object.assign(t, { state: 'unterwegs', started_at: at }); keepOrders(t, x => { if (on.has(x.id)) x.step = 'unterwegs'; return on.has(x.id) || !!x.delivered_at; }); }
+      }
+      if (type === 'delivered' || type === 'tourFail') for (const t of h.tours) {
+        keepOrders(t, x => { if (x.id !== b.order_id) return true; x.step = 'zugestellt'; x.delivered_at = at; return type === 'delivered'; });
+        if (t.stops.length && t.stops.every(s => s.done)) t.state = 'fertig';
       }
       if (type === 'receive') h.receive = h.receive.filter(p => p.id !== b.po_id);
       const o = NEXT[type] && h.orders.find(x => x.id === b.order_id);
@@ -149,6 +159,8 @@
   }
   function overlayOrder(o) {
     for (const { type, body: b, at } of pending()) {
+      if (type === 'tourStart' && o.dn && !o.dn.handed_at && b.orders.some(x => x.id === o.id)) Object.assign(o.dn, { handed_at: at, driver: S.home.user.name, tour: o.tour ? o.tour.no : '' });
+      if (type === 'tourFail' && b.order_id === o.id) o.tour = null;
       if (b.order_id !== o.id || !o.pick) continue;
       if (type === 'pick') o.pick.status = 'gepackt';
       if (type === 'deliveryNote' && !o.dn) o.dn = { no: '', packages: o.pick.qty_units, signatures: [] };

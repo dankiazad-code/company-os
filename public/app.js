@@ -187,6 +187,7 @@ const I = {
   schicht: ic('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h3M13 17h3"/>'),
   schulung: ic('<path d="M2.5 9 12 4.5 21.5 9 12 13.5z"/><path d="M6.5 11v5c1.5 1.6 3.4 2.4 5.5 2.4s4-.8 5.5-2.4v-5M21.5 9v5.5"/>'),
   lager: ic('<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/>'),
+  touren: ic('<circle cx="6" cy="18.5" r="2.5"/><circle cx="18" cy="5.5" r="2.5"/><path d="M8.5 18.5H16a3.2 3.2 0 0 0 0-6.4H8a3.2 3.2 0 0 1 0-6.6h7.5"/>'),
   ki: ic('<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9h8M8 12h5"/>'),
 };
 function views() {
@@ -195,6 +196,7 @@ function views() {
     { id: "kunden", t: "Kunden & Anfragen", sub: "Einmal erfasst, überall verfügbar", ic: I.kunden },
     { id: "belege", t: "Angebote & Rechnungen", sub: "Vom Angebot bis zum Geldeingang", ic: I.belege },
     { id: "lager", t: "Lager & Versand", sub: "Wareneingang, Bestand, Packen, Lieferschein, Übergabe", ic: I.lager },
+    { id: "touren", t: "Touren", sub: "Lieferungen auf Fahrzeuge verteilen und an die Fahrer geben", ic: I.touren },
     { id: "automatik", t: "Automatisierungen", sub: "Was ohne dich passiert, und der Postausgang", ic: I.auto },
     { id: "website", t: "Website-Formular", sub: "Anfragen von der Website landen direkt hier", ic: I.web },
     { id: "chatbot", t: "Website-Chatbot", sub: "Beantwortet Fragen von Besuchern und nimmt Anfragen auf", ic: I.chat },
@@ -209,7 +211,7 @@ function views() {
   if (isOwner()) v.push({ id: "portal", t: "Kundenportal", sub: "Kunden verfolgen ihre Lieferungen selbst", ic: I.kunden });
   if (isOwner()) v.push({ id: "einstellungen", t: "Firma & Preise", sub: "Firmendaten, Rechnungsangaben, Leistungen", ic: I.set });
   v.push({ id: "konto", t: "Mein Zugang", sub: "Passwort und Zwei-Faktor-Anmeldung", ic: I.konto });
-  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "ki", "schichten", "schulung", "konto"].includes(x.id));
+  if (isGuest()) return v.filter(x => !x.sep && !["touren", "team", "website", "chatbot", "ki", "schichten", "schulung", "konto"].includes(x.id));
   if (ME?.user.isAdmin) v.push({ id: "admin", t: "Administration", sub: "Firmen und Inhaber-Zugänge anlegen", ic: I.admin });
   return v;
 }
@@ -1134,12 +1136,12 @@ function lgDnDialog(p) {
 }
 function lgHandDialog(dn) {
   if (lgNeedStaff()) return;
-  const m = isMuster(), g = isGuest();
+  const m = isMuster(), g = isGuest(), t = (LG.tours || []).find(x => x.order_id === dn.order_id); // geplante Tour vorbelegen
   lgDialog(`Übergabe ${esc(dn.no)} an den Fahrer`, `${dn.packages} Packstücke`,
     `<label class="fld">Übergeben von<select id="ho-staff">${staffOpts("versand")}</select></label>
-     <label class="fld">Fahrer<input id="ho-driver" value="${m || g ? "Sami Aydin" : ""}" autocomplete="off"></label>
-     <label class="fld">Spedition<input id="ho-carrier" value="${m ? "Spedition Musterfahrt · Demo" : g ? "Spedition Muster" : ""}" autocomplete="off"></label>
-     <label class="fld">Tour<input id="ho-tour" value="${m ? "DEMO-T-07" : g ? "T-07" : ""}" autocomplete="off"></label>
+     <label class="fld">Fahrer<input id="ho-driver" value="${t ? esc(t.driver) : m || g ? "Sami Aydin" : ""}" autocomplete="off"></label>
+     <label class="fld">Spedition<input id="ho-carrier" value="${t ? "" : m ? "Spedition Musterfahrt · Demo" : g ? "Spedition Muster" : ""}" autocomplete="off"></label>
+     <label class="fld">Tour<input id="ho-tour" value="${t ? esc(t.no) : m ? "DEMO-T-07" : g ? "T-07" : ""}" autocomplete="off"></label>
      <label class="fld">Übergebene Packstücke<input id="ho-pk" type="number" min="1" step="1" value=""></label>`,
     v => api("POST", `/api/lager/delivery-notes/${dn.id}/handover`, { staff_id: v("ho-staff"), driver: v("ho-driver"), carrier: v("ho-carrier"), tour: v("ho-tour"), packages: +v("ho-pk") }), "Übergabe buchen");
 }
@@ -1385,8 +1387,9 @@ function showCustomer(c) {
    ${c.anonymized ? `<p class="note">Die Kontaktdaten wurden auf Wunsch gelöscht (Art. 17 DSGVO). Name und Belege bleiben wegen der Aufbewahrungspflicht.</p>` : ""}
    <h2 style="font-size:14px;margin:18px 0 6px">Belege</h2>
    ${ds.length ? `<div class="tbl-wrap" style="margin:0"><table><tbody>${ds.map(b => `<tr><td class="num">${esc(b.no)}</td><td class="muted">${esc(b.service)}</td><td class="r num">${eur2(b.gross)}</td><td>${docPill(b)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Noch keine Belege.</div>`}
-  </div><footer>${!c.anonymized && S.ki ? `<button class="btn" type="button" data-kicust="${c.id}">Anfrage mit KI bearbeiten</button>` : ""}${!c.anonymized ? `<button class="btn" type="button" id="cd-edit">Bearbeiten</button><button class="btn" type="button" id="cd-offer">+ Angebot</button><button class="btn" type="button" id="cd-order">+ Auftrag</button>` : ""}<button class="btn primary" type="button" data-close>Fertig</button></footer>`);
+  </div><footer>${!c.anonymized && S.ki ? `<button class="btn" type="button" data-kicust="${c.id}">Anfrage mit KI bearbeiten</button>` : ""}${!c.anonymized ? `<button class="btn" type="button" id="cd-edit">Bearbeiten</button>${isGuest() ? "" : `<button class="btn" type="button" id="cd-times">Lieferzeiten</button>`}<button class="btn" type="button" id="cd-offer">+ Angebot</button><button class="btn" type="button" id="cd-order">+ Auftrag</button>` : ""}<button class="btn primary" type="button" data-close>Fertig</button></footer>`);
   $("#cd-edit")?.addEventListener("click", () => customerForm(c));
+  $("#cd-times")?.addEventListener("click", () => CosTouren.times({ api, toast, dialog: lgDialog }, c.id, c.name));
   $("#cd-offer")?.addEventListener("click", () => offerForm(c.id));
   $("#cd-order")?.addEventListener("click", () => orderForm(c.id));
 }
@@ -1490,6 +1493,13 @@ function render() {
     view.dataset.key = key;
     view.innerHTML = `${banner()}<div></div>`;
     CosTeam.render(view.lastChild, { api, toast, me: ME.user, role: S.role, company: S.company, tabs: cur === "schulung" ? ["schulung"] : ["plan", "tausch", "frei"] });
+    return;
+  }
+  if (cur === "touren") {
+    if (view.dataset.key === key) { CosTouren.refresh(); return; }
+    view.dataset.key = key;
+    view.innerHTML = `${banner()}<div></div>`;
+    CosTouren.render(view.lastChild, { api, toast, copy: copyText, dialog: lgDialog, modal, company: S.company });
     return;
   }
   view.dataset.key = key;

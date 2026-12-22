@@ -108,3 +108,7 @@ input[type=checkbox]{width:26px;height:26px;min-height:0;accent-color:var(--acce
 .scan-msg.good{background:#0a7450}.scan-msg.bad{background:#b92f26}
 .scan form{display:flex;gap:8px}.scan input{background:#fff;color:#14171c;flex:1;min-width:0}.scan .btn.primary{background:#1f4fd6;border-color:#1f4fd6;color:#fff}
 @media (prefers-reduced-motion:no-preference){.sheet{animation:up .18s ease-out}@keyframes up{from{transform:translateY(24px);opacity:0}}}
+/* Meine Tour */
+.stop-head{display:flex;gap:10px;align-items:center;margin-bottom:6px}.stop-head b{flex:1;min-width:0;overflow-wrap:anywhere}
+.stop-no{flex:none;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:700;border:2px solid currentColor}
+.stop.now{border-color:var(--accent)}.stop.now .stop-no{background:var(--accent);border-color:var(--accent);color:#fff}.stop.done{opacity:.6}

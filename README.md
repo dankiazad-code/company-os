@@ -32,6 +32,11 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Bei der Zustellung werden Bruch und Fehlmenge je Position erfasst. Das Büro klärt die Abweichung, erst danach entsteht die Rechnung, und zwar nur über die angenommene Menge.
   - Rückruf: Herkunft, Empfänger und Restbestand einer Charge, als Druckseite und CSV.
   - Doppelt gesendete Buchungen, Nachdruck und doppelte Übergabe verändern den Bestand nicht (Tests `test/lager.test.js` und `test/positionen.test.js`).
+- **Tourenplanung** (Menü „Touren“):
+  - Verteilt offene Lieferungen auf die eigenen Fahrzeuge, mit Reihenfolge, Ankunftszeiten, Kilometern und Pausen. Beachtet Platz im Fahrzeug, Annahmezeiten und Ruhetage der Kunden, Wunschtermine, höchstens 9 Stunden Fahrt und Abwesenheiten aus dem Schichtplan (ohne den Grund zu zeigen).
+  - Die Automatik schlägt werktags ab 16 Uhr die Touren für den nächsten Werktag vor. Freigeben muss sie immer ein Mensch. Verschieben, Reihenfolge und Fahrer lassen sich von Hand ändern.
+  - Nach der Freigabe sieht der Fahrer nur seine eigene Tour in der Handy-App: beladen und zählen, einmal unterschreiben, zustellen oder „Nicht zugestellt“ mit Grund. Das geht auch ohne Internet. Für Fahrer ohne Zugang gibt es ein Tourenblatt mit Ladeliste.
+  - Entfernungen kommen aus einer mitgelieferten Postleitzahlen-Tabelle auf dem eigenen Server. Es geht keine Kundenadresse an einen Kartendienst, der Standort der Fahrer wird nicht erfasst. Postleitzahlen: [GeoNames](https://www.geonames.org/), Lizenz [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), je Postleitzahl zusammengefasst.
 - **Kundenportal** (Menü „Kundenportal“, nur Inhaber, anfangs ausgeschaltet):
   - Kunden melden sich unter `/portal/<schlüssel>` an und sehen nur ihre eigenen Lieferungen: Verlauf von der Bestellung bis zur Zustellung, Ware mit Charge und MHD, Lieferschein, gemeldete Abweichungen.
   - Preise, Bestand, Lagerplätze, Fahrer und interne Notizen werden nicht übertragen. Der Lieferschein nennt wie auf Papier, wer ihn erstellt hat.
@@ -88,6 +93,7 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 - Vor dem Update auf Positionen wurde bei der Entnahme immer die älteste Charge eingetragen. Für diese alten Lieferungen ist die Zuordnung zu Kunden bei einem Rückruf nicht sicher; wo eine Charge dadurch überzogen ist, steht auf der Rückrufliste ein Hinweis.
 - Keine E-Rechnung (ZUGFeRD/XRechnung) und kein automatischer Bankabgleich. Zahlungen und Teilzahlungen bucht man mit „Zahlung buchen“.
 - Kein Logo-Upload.
+- Tourenplanung: Kilometer und Zeiten sind Schätzwerte aus den Postleitzahlen, ohne Verkehr, Fähren und genaue Straße. Je Fahrzeug und Tag eine Tour, höchstens 200 Kunden je Tag, nur Deutschland. Gewicht und Volumen werden nicht geprüft, nur Packstücke.
 - Urlaub nur in ganzen Tagen, ohne Resturlaub aus dem Vorjahr und ohne Feiertage einzelner Bundesländer. Eine Krankmeldung im Urlaub schreibt keine Urlaubstage gut.
 - Tausch und Anträge lösen noch keine Benachrichtigung aus, sie erscheinen als Zahl im Schichtplan.
 

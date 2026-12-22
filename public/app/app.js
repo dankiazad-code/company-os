@@ -151,6 +151,15 @@ async function logout() {
 
 // ---------- Bausteine ----------
 const STEP = { zuteilen: ['Ware zuteilen', 'lager'], packen: ['Packen', 'lager'], lieferschein: ['Lieferschein erstellen', 'lager'], uebergeben: ['An Fahrer übergeben', 'lager'], zustellen: ['Zustellung bestätigen', 'lager'], klaeren: ['Abweichung klären', 'buero'], fertig: ['Zugestellt', 'buero'] };
+// ---------- Meine Tour ----------
+const clockMin = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.round(m) % 60).padStart(2, '0')}`;
+const today = () => new Date().toLocaleDateString('sv-SE');
+const tourDay = d => (d === today() ? 'Heute' : new Date(d + 'T12:00:00').toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' }));
+const halte = n => (n === 1 ? 'ein Halt' : `${n} Halte`);
+const packs = n => (n === 1 ? '1 Packstück' : `${n} Packstücke`);
+const tourRows = ts => (ts.length ? `<h2>${ts.length === 1 ? 'Meine Tour' : 'Meine Touren'}</h2>${list(ts.map(t => { const rest = t.stops.filter(s => !s.done); return row('#tour/' + t.id, t.state === 'fertig' ? `${tourDay(t.day)}: fertig` : `${tourDay(t.day)}: ${t.state === 'unterwegs' ? 'noch ' : ''}${halte(rest.length)}`, [t.no, t.vehicle, t.state === 'unterwegs' && rest[0] ? `als Nächstes ${rest[0].customer}` : t.state === 'freigegeben' ? `Abfahrt ${clockMin(t.start_min)} Uhr` : ''].filter(Boolean).join(' · ')); }))}` : '');
+const myTour = id => { const t = st.home().tours.find(x => x.id === id); if (!t) throw new Error('Diese Tour ist nicht mehr für dich freigegeben.'); return t; };
+
 function clockCard(t) {
   const now = Date.now(), work = t.workedMs + (t.state === 'arbeit' ? now - t.loaded : 0);
   const info = { arbeit: `Eingestempelt seit ${t.since && fmtT(t.since)}`, pause: `Pause seit ${t.since && fmtT(t.since)}`, frei: work > 60e3 ? 'Ausgestempelt' : 'Nicht eingestempelt' }[t.state];
@@ -199,7 +208,7 @@ const V = {
     const B = buero ? orders('klaeren') + (h.drafts.length ? `<h2>Angebote freigeben (${h.drafts.length})</h2>${list(h.drafts.map(d => row('#angebot/' + d.id, d.customer, `${d.no} · ${eur(d.gross)}`)))}` : '')
       + (h.leads.length ? `<h2>Neue Anfragen (${h.leads.length})</h2>${list(h.leads.map(l => row('#kunde/' + l.id, l.name, `${l.source || ''} · ${fmtD(l.created_at)}`)))}` : '') + orders('fertig') : '';
     return { title: 'Hallo ' + (h.user.name.includes('@') ? '' : h.user.name.split(' ')[0]), live: true,
-      html: clockCard(h.time) + `<div class="quick"><a href="#neuer-auftrag">${ic('cart')}Auftrag</a><a href="#neuer-kunde">${ic('user')}Kunde</a><a href="#notiz">${ic('note')}Notiz</a><a href="#foto">${ic('photo')}Foto</a></div>
+      html: clockCard(h.time) + tourRows(h.tours) + `<div class="quick"><a href="#neuer-auftrag">${ic('cart')}Auftrag</a><a href="#neuer-kunde">${ic('user')}Kunde</a><a href="#notiz">${ic('note')}Notiz</a><a href="#foto">${ic('photo')}Foto</a></div>
         <div class="seg" role="group" aria-label="Aufgaben filtern">${[['alles', 'Alles'], ['lager', 'Lager'], ['buero', 'Büro']].map(([k, t]) => `<button type="button" data-a="filter" data-v="${k}" aria-pressed="${k === filter}">${t}</button>`).join('')}</div>${L + B || '<div class="card" style="margin-top:14px"><b>Alles erledigt</b><p class="muted">Gerade gibt es hier keine offenen Aufgaben.</p></div>'}`,
       on: { filter: el => { localStorage.setItem('cos-filter', el.dataset.v); softDraw(); } } };
   },
@@ -346,8 +355,54 @@ const V = {
         } } };
   },
 
+  tour(id) {
+    const t = myTour(id), drive = t.state === 'unterwegs', next = t.stops.find(s => !s.done), late = t.day > today();
+    const stop = s => {
+      const addr = [s.street, [s.zip, s.city].filter(Boolean).join(' ')].filter(Boolean).join(', '), openOrders = s.orders.filter(o => !o.delivered_at), hints = [...new Set(s.orders.map(o => o.ship_hint).filter(Boolean))];
+      const win = [s.from_min != null && 'ab ' + clockMin(s.from_min), s.to_min != null && 'bis ' + clockMin(s.to_min)].filter(Boolean).join(' ');
+      return `<div class="card stop ${s.done ? 'done' : drive && s === next ? 'now' : ''}"><div class="stop-head"><span class="stop-no">${s.pos}</span><b>${esc(s.customer)}</b><span class="num">${s.done ? 'zugestellt' : 'ca. ' + clockMin(s.arrive_min)}</span></div>
+        <p>${esc(addr) || 'Keine Adresse'}</p><p class="muted">${packs(s.orders.reduce((n, o) => n + o.packages, 0))}${win ? ` · Annahme ${win}` : ''}</p>${hints.map(h => `<p class="pre">${esc(h)}</p>`).join('')}
+        ${s.done ? '' : `<div class="btns">${addr ? `<button class="btn" type="button" data-a="copy" data-v="${esc(addr)}">Adresse kopieren</button>` : ''}${s.phone ? `<a class="btn" href="tel:${esc(s.phone.replace(/[^\d+]/g, ''))}">Anrufen</a>` : ''}</div>`}
+        ${drive ? openOrders.map(o => `<div class="btns"><a class="btn primary" href="#zustellung/${o.id}">${s.orders.length > 1 ? esc(o.dn_no || o.no) + ' ' : ''}Zustellen</a><button class="btn" type="button" data-a="fail" data-id="${o.id}" data-no="${esc(o.no)}">Nicht zugestellt</button></div>`).join('') : ''}</div>`;
+    };
+    return { title: t.no, sub: `${tourDay(t.day)} · ${t.vehicle}`, tab: 'start', live: true, html: `<div class="card ${t.state === 'fertig' ? 'good' : ''}"><p><b>${t.state === 'fertig' ? 'Tour erledigt' : drive ? 'Unterwegs' : `Abfahrt ${clockMin(t.start_min)} Uhr`}</b></p><p class="muted">${halte(t.stops.length)} · ${packs(t.packages)} · etwa ${t.km} km · zurück gegen ${clockMin(t.end_min)} Uhr${t.break_min ? ` · mit ${t.break_min} Minuten Pause` : ''}</p></div>
+      ${t.state === 'freigegeben' ? (late ? '<p class="muted" style="margin:0 0 12px">Beladen kannst du die Tour am Tag der Abfahrt.</p>' : `<a class="btn primary big" style="margin-bottom:12px" href="#beladen/${t.id}">Beladen und losfahren</a>`) : ''}
+      ${t.stops.map(stop).join('')}<p class="muted small">Zeiten sind geschätzt, ohne Verkehr. Dein Standort wird nicht erfasst.</p>`,
+      on: {
+        copy: el => navigator.clipboard.writeText(el.dataset.v).then(() => toast('Adresse kopiert.'), () => toast('Kopieren ging nicht.')),
+        fail: async el => {
+          const why = ['Niemand da', 'Geschlossen', 'Annahme verweigert', 'Adresse nicht gefunden', 'Zeit reicht nicht'];
+          const v = await sheet(`<h1>${esc(el.dataset.no)} nicht zugestellt</h1><p class="muted">Die Ware kommt mit zurück und wird neu eingeplant.</p>${list(why.map(w => `<button class="row" data-v="${w}"><div><b>${w}</b></div></button>`))}<div class="btns"><button class="btn" data-v="">Abbrechen</button></div>`);
+          if (!v) return;
+          try { await book('tourFail', { order_id: el.dataset.id, note: v }, `${el.dataset.no} nicht zugestellt`); } catch (e) { toast(e.message, 7000); }
+          draw();
+        },
+      } };
+  },
+
+  beladen(id) {
+    const t = myTour(id);
+    if (t.state !== 'freigegeben') return V.tour(id);
+    const os = [...t.stops].reverse().flatMap(s => s.orders.filter(o => !o.delivered_at && !o.out).map(o => ({ ...o, customer: s.customer, pos: s.pos })));
+    const ready = os.filter(o => o.dn_no), rest = os.filter(o => !o.dn_no);
+    return { title: 'Beladen', sub: `${t.no} · ${t.vehicle}`, tab: 'start', html: `<p class="muted" style="margin-bottom:12px">Zuerst einladen, was zuletzt ausgeliefert wird. Bitte jede Lieferung zählen.</p>
+      <form data-f="ok">${ready.map(o => `<div class="card load"><div class="stop-head"><span class="stop-no">${o.pos}</span><b>${esc(o.customer)}</b></div><p class="muted">${esc(o.dn_no)} · ${packs(o.packages)} laut Lieferschein</p>${field('Gezählt und eingeladen', 'p-' + o.id, 'inputmode="numeric" pattern="[0-9]*" autocomplete="off"', 'leer = nicht dabei')}</div>`).join('')}
+      ${rest.length ? `<div class="card warn"><b>Noch nicht gepackt</b>${rest.map(o => `<p>${esc(o.customer)} <span class="muted">${esc(o.no)}</span></p>`).join('')}<p class="muted">Ohne Lieferschein geht der Auftrag zurück in die Planung. Im Zweifel kurz warten, bis das Lager fertig ist.</p></div>` : ''}
+      ${ready.length ? `${sigField('Deine Unterschrift')}${err}<div class="btns"><button class="btn primary big">Losfahren</button></div>` : ''}</form>`,
+      mount: mountSig, on: { sigClear, ok: async f => {
+        const orders = ready.filter(o => (f['p-' + o.id] || '').trim()).map(o => ({ id: o.id, packages: Number(f['p-' + o.id]) }));
+        if (!orders.length) throw new Error('Bitte die eingeladenen Packstücke eintragen.');
+        for (const x of orders) { const o = ready.find(y => y.id === x.id); if (x.packages !== o.packages) throw new Error(`${o.customer}: Laut Lieferschein sind es ${packs(o.packages)}. Bitte noch einmal zählen.`); }
+        const n = os.length - orders.length;
+        if (n && !await ask('Nicht alles dabei', `${n === 1 ? 'Ein Auftrag geht' : n + ' Aufträge gehen'} zurück in die Planung.`, 'So losfahren', 'Zurück')) return;
+        const signature = $('.sig').signature();
+        if (!signature && !await ask('Ohne Unterschrift?', 'Du hast noch nicht unterschrieben.', 'Ohne Unterschrift losfahren', 'Zurück')) return;
+        await book('tourStart', { tour_id: id, orders, signature }, `${t.no} gestartet`); go('#tour/' + id);
+      } } };
+  },
+
   async uebergabe(id) {
-    const o = await st.order(id), last = await kv.get('driver') || {};
+    const o = await st.order(id), last = o.tour && o.tour.driver ? { driver: o.tour.driver, tour: o.tour.no, carrier: '' } : await kv.get('driver') || {};
     if (!o.dn || o.dn.handed_at) return V.auftrag(id);
     return { title: 'Übergabe an den Fahrer', sub: `${o.dn.no || o.no} · ${o.customer.name}`, html: `<div class="card">${o.pick.lines.map(l => `<p>${esc(unit(l.qty_units, l))} ${esc(l.name)}${l.batch ? ` <span class="muted">Charge ${esc(l.batch)}</span>` : ''}</p>`).join('')}</div>
       <form data-f="ok">${field('Gezählte Packstücke', 'packages', 'inputmode="numeric" pattern="[0-9]*" required autocomplete="off"', `laut Lieferschein ${o.dn.packages}`)}${field('Name des Fahrers', 'driver', `required autocomplete="off" value="${esc(last.driver)}"`)}
@@ -357,7 +412,7 @@ const V = {
         const signature = $('.sig').signature();
         if (!signature && !await ask('Ohne Unterschrift?', 'Der Fahrer hat noch nicht unterschrieben.', 'Ohne Unterschrift buchen', 'Zurück')) return;
         await book('handover', { order_id: id, driver: f.driver, carrier: f.carrier, tour: f.tour, packages: Number(f.packages), signature }, `Übergabe ${o.dn.no || o.no}`);
-        await kv.set('driver', { driver: f.driver, tour: f.tour, carrier: f.carrier }); go('#auftrag/' + id);
+        if (!o.tour) await kv.set('driver', { driver: f.driver, tour: f.tour, carrier: f.carrier }); go('#auftrag/' + id);
       } } };
   },
 
@@ -378,7 +433,7 @@ const V = {
         if (!signature && !await ask('Ohne Unterschrift?', 'Der Empfänger hat noch nicht unterschrieben.', 'Ohne Unterschrift bestätigen', 'Zurück')) return;
         await book('delivered', { order_id: id, received_by: f.received_by, lines, note: f.bad ? f.note : '', signature }, `Zustellung ${o.dn.no || o.no}`);
         if (f.bad && form.shot) await book('photo', { kind: 'schaden', image: form.shot, note: f.note, order_id: id }, `Schadensfoto ${o.dn.no || o.no}`);
-        go('#auftrag/' + id);
+        go(o.tour && st.home().tours.some(t => t.id === o.tour.id) ? '#tour/' + o.tour.id : '#auftrag/' + id);
       } } };
   },
 

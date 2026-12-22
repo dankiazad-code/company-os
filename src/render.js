@@ -242,4 +242,4 @@ ${state === 'laeuft' ? '<a class="btn primary" href="/#lager">Demo fortsetzen</a
 </main></div></body></html>`;
 }
 
-module.exports = { demoPage, chargePage, dunningPage, renderWarehouseDoc, renderDocument, renderPublicForm, renderChat, esc };
+module.exports = { demoPage, chargePage, dunningPage, renderWarehouseDoc, renderDocument, renderPublicForm, renderChat, sheet, esc };
