@@ -38,6 +38,12 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Öffentlicher Link `/f/<schlüssel>` und Einbettungscode für die eigene Website.
   - Anfragen landen direkt als Kunde im System.
   - Spamschutz: Begrenzung pro Absender und ein unsichtbares Fangfeld.
+- **Website-Chatbot** (unter „Website-Chatbot“, nach dem Update ausgeschaltet):
+  - Einbau in jede Website mit einer Zeile (`/chat.js`), dazu ein direkter Link `/c/<schlüssel>`.
+  - Antwortet nur mit den Antworten, die die Firma dort einträgt, und mit Leistungen und Kontaktdaten aus den Firmendaten. Preise nennt er von sich aus nicht. Weiß er etwas nicht, sagt er das und bietet das Kontaktformular an.
+  - Anfragen aus dem Chat landen mit Einwilligung und den gestellten Fragen unter „Kunden & Anfragen“.
+  - Gespräche werden nicht gespeichert. Nur unbeantwortete Fragen bleiben 30 Tage stehen; E-Mail-Adressen und Telefonnummern werden dabei entfernt.
+  - Freie Antworten mit KI sind zuschaltbar. Voraussetzung sind `ANTHROPIC_API_KEY` in der `.env` und bei echten Firmen die Freigabe durch den Administrator. Der Chatbot verbraucht höchstens die Hälfte des Monatslimits, danach und bei Störungen antwortet er nach festen Regeln.
 - **Datenschutz**:
   - Auskunft nach Art. 15 als Datei.
   - Löschung nach Art. 17: vollständig, oder nur Kontaktdaten, wenn Rechnungen aufbewahrt werden müssen.
@@ -150,6 +156,8 @@ Aufbau:
 | `src/ops.js` | Fachlogik und Automatisierungen |
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
+| `src/chatbot.js` | Website-Chatbot |
+| `src/ki-zugang.js` | Zugang zum KI-Dienst, Freigabe und Limit |
 | `src/auth.js` | Passwörter und TOTP |
 | `src/demo.js` | Beispielfirma |
 | `src/render.js` | Belege und Formular |

@@ -28,6 +28,7 @@ async function runAllTimedRules() {
   }
   // Abgelaufene Sitzungen aufräumen
   await db.q('DELETE FROM sessions WHERE expires_at < now()');
+  await require('./chatbot').purge(db.pool);
   return n;
 }
 

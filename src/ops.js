@@ -87,7 +87,7 @@ async function createCustomer(c, ctx, f, { serviceId = null, viaWebsite = false,
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $11 THEN COALESCE($14, now()) END,$12,$13,COALESCE($14, now()),COALESCE($14, now())) RETURNING *`,
     [ctx.company.id, no, d.name, d.contact, d.email, d.phone, d.street, d.zip, d.city, d.source, d.consent, d.note, ctx.user ? ctx.user.id : null, at]);
   const cu = r.rows[0];
-  await audit(c, ctx, `Kunde ${cu.no} angelegt${cu.consent ? ' (mit Einwilligung)' : ''}${viaWebsite ? ' über das Website-Formular' : ''}`);
+  await audit(c, ctx, `Kunde ${cu.no} angelegt${cu.consent ? ' (mit Einwilligung)' : ''}${viaWebsite ? ` über ${viaWebsite === true ? 'das Website-Formular' : viaWebsite}` : ''}`);
 
   if (await flowOn(c, ctx.company.id, 1)) {
     let mailNote = '';
