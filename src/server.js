@@ -14,6 +14,8 @@ const L = require('./lager');
 const { createMusterlauf } = require('./muster');
 const { importOrders } = require('./import');
 const { toCsv } = require('./csv');
+const KI = require('./ki');
+const { blockedReason } = require('./ki-zugang');
 const QR = require('qrcode');
 
 const { q, tx } = db;
@@ -265,6 +267,7 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
     log: log.rows, flowsOn, outbox: outbox.rows,
     audit: ['owner', 'admin'].includes(req.role) ? auditR.rows : [],
     catalog: { presets: PRESETS, flows: FLOWS, sources: SOURCES },
+    ki: req.company.ai_assistant_on && !blockedReason(req.company),
     mail: mailConfigured(), serverTime: new Date().toISOString(),
   });
 }));
@@ -339,12 +342,14 @@ app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (re
   const mails = (await q('SELECT subject, to_addr, status, created_at, sent_at FROM outbox WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
   const lief = (await q(`SELECT dn.no AS lieferschein, d.no AS auftrag, dn.ship_to AS lieferanschrift, dn.ship_hint AS lieferhinweis, dn.delivered_at AS zugestellt, dn.received_by AS angenommen_von, dn.deviation_note AS bemerkung
       FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1 ORDER BY dn.created_at`, [cu.id])).rows;
+  const ki = (await q(`SELECT created_at AS zeitpunkt, model AS modell, status FROM ai_runs WHERE customer_id=$1 ORDER BY created_at`, [cu.id])).rows;
   await tx(c => ops.audit(c, ctxOf(req), `Datenauskunft zu ${cu.no} erstellt (Art. 15 DSGVO)`));
   const out = {
     erstellt: new Date().toISOString(), verantwortlicher: { name: req.company.name, anschrift: `${req.company.street}, ${req.company.zip} ${req.company.city}`.trim(), email: req.company.email },
     person: { kundennummer: cu.no, name: cu.name, ansprechpartner: cu.contact, email: cu.email, telefon: cu.phone, strasse: cu.street, plz: cu.zip, ort: cu.city,
       quelle: cu.source, einwilligung: cu.consent, einwilligung_am: cu.consent_at, notiz: cu.note, angelegt: cu.created_at },
     belege: docs, lieferungen: lief, emails: mails,
+    ki_verarbeitung: ki.length ? { dienst: 'Anthropic (Claude API), USA', inhalt: 'Text der Anfrage ohne erkannte Kontaktdaten, Stand der eigenen Belege', vorgaenge: ki } : 'keine',
     zwecke: 'Bearbeitung von Anfragen, Angeboten, Aufträgen und Rechnungen (Art. 6 Abs. 1 lit. b DSGVO); Aufbewahrung von Rechnungen 8 Jahre (§ 147 AO).',
   };
   res.set('Content-Disposition', `attachment; filename="Auskunft-${cu.no}.json"`);
@@ -451,6 +456,36 @@ app.get('/lager/:kind/:id', wrap(async (req, res) => {
   const html = await renderWarehouseDoc(db.pool, co, kind, req.params.id).catch(e => { if (e.code === '22P02') return null; throw e; });
   if (!html) return res.status(404).send('Beleg nicht gefunden.');
   res.type('html').send(html);
+}));
+
+// ---------- KI-Assistent ----------
+const kiLimiter = A.rateLimiter(15, 5 * 60e3);
+app.get('/api/ki', requireAuth, requireCompany, wrap(async (req, res) => res.json(await KI.status(db.pool, req.company))));
+app.put('/api/ki', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  await tx(c => KI.setOn(c, ctxOf(req), req.body.on === true));
+  res.json({ ok: true });
+}));
+// Zeigt, was nach dem Entfernen der Personendaten gesendet würde. Ruft den KI-Dienst nicht auf.
+app.post('/api/ki/vorschau', requireAuth, requireCompany, wrap(async (req, res) => {
+  KI.requireOn(req.company);
+  const cu = await KI.getCustomer(db.pool, req.company, req.body.customerId);
+  res.json({ text: KI.redact(KI.cleanText(req.body.text), cu) });
+}));
+app.post('/api/ki/vorschlag', requireAuth, requireCompany, wrap(async (req, res) => {
+  if (!kiLimiter(req.user.id)) throw new UserError('Zu viele Anfragen hintereinander. Bitte in 5 Minuten erneut versuchen.', 429);
+  res.json(await KI.suggest(db, ctxOf(req), { customerId: req.body.customerId, text: req.body.text, branche: PRESETS[req.company.preset]?.label }));
+}));
+app.post('/api/ki/:id/angebot', requireAuth, requireCompany, wrap(async (req, res) => {
+  res.json(await tx(c => KI.makeOffer(c, ctxOf(req), req.params.id, req.body)));
+}));
+app.post('/api/ki/:id/antwort', requireAuth, requireCompany, wrap(async (req, res) => {
+  const r = await tx(c => KI.makeReply(c, ctxOf(req), req.params.id, req.body));
+  flushOutbox().catch(() => {});
+  res.json(r);
+}));
+app.put('/api/admin/companies/:id/ki', requireAuth, requireAdmin, wrap(async (req, res) => {
+  await tx(c => KI.setLive(c, ctxOf(req), req.params.id, req.body));
+  res.json({ ok: true });
 }));
 
 // ---------- Postausgang ----------
@@ -588,7 +623,7 @@ app.post('/api/demo', requireAuth, wrap(async (req, res) => {
 // ---------- Plattform-Administration ----------
 app.get('/api/admin/companies', requireAuth, requireAdmin, wrap(async (req, res) => {
   const r = await q(
-    `SELECT co.id, co.name, co.city, co.is_demo, co.created_at,
+    `SELECT co.id, co.name, co.city, co.is_demo, co.created_at, co.ai_live_ok_at,
             (SELECT count(*)::int FROM memberships m WHERE m.company_id=co.id) AS users,
             (SELECT count(*)::int FROM customers cu WHERE cu.company_id=co.id) AS customers,
             (SELECT string_agg(u.email, ', ') FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=co.id AND m.role='owner') AS owners
