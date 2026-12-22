@@ -11,6 +11,7 @@ const { createDemoCompany } = require('./demo');
 const render = require('./render');
 const { renderDocument, renderPublicForm, renderChat, renderWarehouseDoc } = render;
 const L = require('./lager');
+const N = require('./nachbestellung');
 const { createMusterlauf } = require('./muster');
 const besuch = require('./besuch');
 const { importOrders } = require('./import');
@@ -71,6 +72,12 @@ function setSessionCookie(req, res, token, maxAgeMs) {
 }
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const ctxOf = req => ({ company: req.company, user: req.user, ip: req.ip });
+// Vorgänge, die Bestand oder Bedarf ändern: danach in derselben Transaktion die Nachbestellung prüfen
+const stockTx = (req, fn) => tx(async c => {
+  const ctx = ctxOf(req), r = await fn(c, ctx);
+  await N.check(c, ctx);
+  return r;
+});
 
 // ---------- Sitzung laden ----------
 async function loadSession(req) {
@@ -281,7 +288,7 @@ app.post('/api/session/company', requireAuth, wrap(async (req, res) => {
 // ---------- Gesamtstand der Firma ----------
 app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
   const id = req.company.id;
-  const [services, customers, documents, lines, log, flows, outbox, auditR] = await Promise.all([
+  const [services, customers, documents, lines, log, flows, outbox, auditR, stock, reorders] = await Promise.all([
     q('SELECT id, name, price, unit, position FROM services WHERE company_id=$1 ORDER BY position, name', [id]),
     q('SELECT * FROM customers WHERE company_id=$1 ORDER BY created_at DESC', [id]),
     q('SELECT * FROM documents WHERE company_id=$1 ORDER BY date DESC, no DESC', [id]),
@@ -292,6 +299,7 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
     q(`SELECT id, customer_id, document_id, flow, to_addr, subject, body, status, error, created_at, sent_at FROM outbox
         WHERE company_id=$1 ORDER BY created_at DESC LIMIT 100`, [id]),
     q('SELECT id, user_label, action, ip, created_at FROM audit_log WHERE company_id=$1 ORDER BY created_at DESC, id DESC LIMIT 300', [id]),
+    N.levels(db.pool, id), N.openList(db.pool, id),
   ]);
   const linesBy = new Map(documents.rows.map(d => [d.id, d.lines = []]));
   for (const l of lines.rows) linesBy.get(l.document_id)?.push(l);
@@ -301,7 +309,7 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
   res.json({
     company: req.company, role: req.role,
     services: services.rows, customers: customers.rows, documents: documents.rows,
-    log: log.rows, flowsOn, outbox: outbox.rows,
+    log: log.rows, flowsOn, outbox: outbox.rows, stock, reorders,
     audit: ['owner', 'admin'].includes(req.role) ? auditR.rows : [],
     catalog: { presets: PRESETS, flows: FLOWS, sources: SOURCES },
     ki: req.company.ai_assistant_on && !blockedReason(req.company),
@@ -402,18 +410,18 @@ app.post('/api/documents', requireAuth, requireCompany, wrap(async (req, res) =>
 app.post('/api/documents/:id/action', requireAuth, requireCompany, wrap(async (req, res) => {
   const action = String(req.body.action || '');
   if (['cancel'].includes(action) && !['owner', 'admin'].includes(req.role)) throw new UserError('Stornieren darf nur der Inhaber.', 403);
-  const msg = await tx(c => ops.docAction(c, ctxOf(req), req.params.id, action));
+  const msg = await stockTx(req, (c, ctx) => ops.docAction(c, ctx, req.params.id, action));
   flushOutbox().catch(() => {});
   res.json({ ok: true, message: msg });
 }));
 
 // Auftrag ohne Angebot, einzeln oder als Datei aus dem Warenwirtschaftsprogramm
 app.post('/api/orders', requireAuth, requireCompany, wrap(async (req, res) => {
-  const r = await tx(c => ops.createOrder(c, ctxOf(req), req.body || {}));
+  const r = await stockTx(req, (c, ctx) => ops.createOrder(c, ctx, req.body || {}));
   res.json({ id: r.order.id, no: r.order.no, repeated: r.repeated, message: r.message });
 }));
 app.post('/api/orders/import', requireAuth, requireCompany, wrap(async (req, res) => {
-  res.json(await tx(c => importOrders(c, ctxOf(req), req.body || {})));
+  res.json(await stockTx(req, (c, ctx) => importOrders(c, ctx, req.body || {})));
 }));
 
 // Firma der Sitzung für Druckseiten; antwortet selbst, wenn der Zugriff fehlt
@@ -442,7 +450,7 @@ app.get('/api/lager', requireAuth, requireCompany, wrap(async (req, res) => {
   res.json(await L.overview(db.pool, req.company));
 }));
 const lagerPost = (path, fn) => app.post(path, requireAuth, requireCompany, wrap(async (req, res) => {
-  const r = await tx(c => fn(c, ctxOf(req), req.params.id, req.body || {}));
+  const r = await stockTx(req, (c, ctx) => fn(c, ctx, req.params.id, req.body || {}));
   res.json(r && r.message ? r : { ok: true, ...(r || {}) });
 }));
 lagerPost('/api/lager/articles', (c, ctx, _, b) => L.addArticle(c, ctx, b).then(a => ({ message: `Artikel ${a.sku} angelegt. Er steht jetzt auch in der Preisliste.`, id: a.id })));
@@ -450,6 +458,10 @@ lagerPost('/api/lager/articles/:id', (c, ctx, id, b) => L.updateArticle(c, ctx, 
 lagerPost('/api/lager/locations', (c, ctx, _, b) => L.addLocation(c, ctx, b).then(l => ({ message: `Lagerplatz ${l.code} angelegt.`, id: l.id })));
 lagerPost('/api/lager/staff', (c, ctx, _, b) => L.addStaff(c, ctx, b).then(s => ({ message: `${s.name} ist im Lager-Team.`, id: s.id })));
 lagerPost('/api/lager/purchase-orders', (c, ctx, _, b) => L.addPurchaseOrder(c, ctx, b).then(p => ({ message: `Einkaufsbestellung ${p.no} angelegt.`, id: p.id })));
+lagerPost('/api/lager/purchase-orders/:id/cancel', (c, ctx, id) => L.cancelPurchaseOrder(c, ctx, id));
+lagerPost('/api/lager/articles/:id/reorder', (c, ctx, id, b) => N.setRule(c, ctx, id, b));
+lagerPost('/api/lager/reorders/:id/release', (c, ctx, id, b) => N.release(c, ctx, id, b));
+lagerPost('/api/lager/reorders/:id/reject', (c, ctx, id) => N.reject(c, ctx, id));
 lagerPost('/api/lager/purchase-orders/:id/receive', (c, ctx, id, b) => L.receive(c, ctx, id, b));
 lagerPost('/api/lager/orders/:id', (c, ctx, id, b) => L.setOrderArticle(c, ctx, id, b).then(() => ({ message: 'Lieferangaben gespeichert.' })));
 lagerPost('/api/lager/orders/:id/allocate', (c, ctx, id, b) => L.allocate(c, ctx, id, b));
