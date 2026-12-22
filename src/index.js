@@ -5,6 +5,8 @@ const A = require('./auth');
 const ops = require('./ops');
 const N = require('./nachbestellung');
 const { flushOutbox } = require('./mail');
+const team = require('./team');
+const schulung = require('./schulung');
 
 async function bootstrapAdmin() {
   const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -33,6 +35,8 @@ async function runAllTimedRules() {
   await db.tx(c => require('./besuch').cleanUp(c)).catch(e => console.error('[demo]', e.message));
   await db.q('DELETE FROM sessions WHERE expires_at < now()');
   await require('./chatbot').purge(db.pool);
+  await team.purgeSick(db.pool);
+  await schulung.cleanFiles();
   return n;
 }
 

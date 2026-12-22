@@ -13,6 +13,7 @@ DIR="${BACKUP_DIR:-/backups}"
 DB="${PGDATABASE:-cos}"
 REPO="${OFFSITE_REPO:-}"
 PROBE_DB="cos_probe"
+MEDIA="${MEDIA_DIR:-/media}"
 
 say() { echo "[sicherung] $(date '+%F %T') $*"; }
 
@@ -34,6 +35,12 @@ lokal() {
     say "gesichert: $f ($(size "$f"))"
     status lokal true "Größe $(size "$f")"
     find "$DIR" \( -name 'cos-*.dump' -o -name 'vor-update-*.dump' \) -mtime "+$KEEP_DAYS" ! -path "$f" -exec rm -f {} \;
+    # Schulungsvideos ändern sich nie, deshalb nur neue kopieren
+    if [ -d "$MEDIA" ] && ! { mkdir -p "$DIR/media" && cp -ru "$MEDIA/." "$DIR/media/"; }; then
+      say "FEHLER beim Sichern der Schulungsvideos" >&2
+      status lokal false "Die Datenbank ist gesichert, die Schulungsvideos nicht. Einzelheiten: docker compose logs backup"
+      return 1
+    fi
   else
     rm -f "$f.tmp"
     say "FEHLER bei der Sicherung auf dem Server" >&2
@@ -56,10 +63,12 @@ extern() {
   r cat config >/dev/null 2>&1; rc=$?
   if [ "$rc" = 10 ]; then r init >/dev/null && rc=0; fi
   if [ "$rc" = 0 ]; then r unlock >/dev/null 2>&1; r backup -q --host company-os --tag taeglich --stdin --stdin-filename cos.dump < "$f"; rc=$?; fi
+  # Videos unter eigenem Namen, damit „neueste Kopie“ immer die Datenbank meint
+  if [ "$rc" = 0 ] && [ -n "$(ls -A "$MEDIA" 2>/dev/null)" ]; then r backup -q --host company-os-videos --tag taeglich "$MEDIA"; rc=$?; fi
   if [ "$rc" = 0 ]; then
     say "Kopie außerhalb des Servers gespeichert ($(size "$f"))"
     status extern true "Verschlüsselt übertragen, Größe $(size "$f")"
-    r forget -q --host company-os --keep-last 10 --keep-daily 14 --keep-weekly 8 --keep-monthly 6 --prune || say "Hinweis: alte Kopien konnten nicht aufgeräumt werden" >&2
+    r forget -q --host company-os --host company-os-videos --keep-last 10 --keep-daily 14 --keep-weekly 8 --keep-monthly 6 --prune || say "Hinweis: alte Kopien konnten nicht aufgeräumt werden" >&2
   else
     say "FEHLER bei der Kopie außerhalb des Servers (Code $rc)" >&2
     status extern false "Die Übertragung ist fehlgeschlagen. Einzelheiten: docker compose logs backup"

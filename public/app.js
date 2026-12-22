@@ -141,6 +141,8 @@ const I = {
   set: ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
   konto: ic('<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>'),
   admin: ic('<path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6"/>'),
+  schicht: ic('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h3M13 17h3"/>'),
+  schulung: ic('<path d="M2.5 9 12 4.5 21.5 9 12 13.5z"/><path d="M6.5 11v5c1.5 1.6 3.4 2.4 5.5 2.4s4-.8 5.5-2.4v-5M21.5 9v5.5"/>'),
   lager: ic('<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/>'),
   ki: ic('<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9h8M8 12h5"/>'),
 };
@@ -155,6 +157,8 @@ function views() {
     { id: "chatbot", t: "Website-Chatbot", sub: "Beantwortet Fragen von Besuchern und nimmt Anfragen auf", ic: I.chat },
     { id: "datenschutz", t: "Datenschutz", sub: "Auskunft, Löschung, Protokoll", ic: I.dsgvo },
     { sep: true },
+    { id: "schichten", t: "Schichtplan & Urlaub", sub: "Schichten, Tausch, Urlaub und Krankmeldung", ic: I.schicht },
+    { id: "schulung", t: "Schulungen", sub: "Einarbeitung mit kurzen Videos und Nachweis", ic: I.schulung },
     { id: "team", t: "Team & Zugänge", sub: "Wer sich anmelden darf", ic: I.team },
   ];
   // Mitarbeiter sehen den Assistenten erst, wenn er eingeschaltet ist
@@ -162,7 +166,7 @@ function views() {
   if (isOwner()) v.push({ id: "portal", t: "Kundenportal", sub: "Kunden verfolgen ihre Lieferungen selbst", ic: I.kunden });
   if (isOwner()) v.push({ id: "einstellungen", t: "Firma & Preise", sub: "Firmendaten, Rechnungsangaben, Leistungen", ic: I.set });
   v.push({ id: "konto", t: "Mein Zugang", sub: "Passwort und Zwei-Faktor-Anmeldung", ic: I.konto });
-  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "ki", "konto"].includes(x.id));
+  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "ki", "schichten", "schulung", "konto"].includes(x.id));
   if (ME?.user.isAdmin) v.push({ id: "admin", t: "Administration", sub: "Firmen und Inhaber-Zugänge anlegen", ic: I.admin });
   return v;
 }
@@ -1433,6 +1437,14 @@ function render() {
   // Die Formular-Vorschau nicht neu laden, solange man auf der Website-Seite bleibt
   const key = cur + ":" + S.company.id + (cur === "ki" ? ":" + S.customers.length : "");
   if ((cur === "website" || cur === "ki" || (cur === "chatbot" && CB)) && view.dataset.key === key) return;
+  // Schichtplan und Schulungen zeichnet team.js selbst
+  if (cur === "schichten" || cur === "schulung") {
+    if (view.dataset.key === key) { CosTeam.refresh(); return; }
+    view.dataset.key = key;
+    view.innerHTML = `${banner()}<div></div>`;
+    CosTeam.render(view.lastChild, { api, toast, me: ME.user, role: S.role, company: S.company, tabs: cur === "schulung" ? ["schulung"] : ["plan", "tausch", "frei"] });
+    return;
+  }
   view.dataset.key = key;
   const ae = document.activeElement, fid = ae && ae.id && view.contains(ae) ? ae.id : null, sel = fid && ("selectionStart" in ae) ? [ae.selectionStart, ae.selectionEnd] : null, sy = window.scrollY;
   view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, ki: vKi, automatik: vAuto, website: vWebsite, chatbot: vChatbot, datenschutz: vDS, team: vTeam, portal: vPortal, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();

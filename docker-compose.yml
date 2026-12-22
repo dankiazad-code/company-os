@@ -2,7 +2,7 @@
 #   db      PostgreSQL 16 (Daten im Volume "pgdata")
 #   app     Company OS
 #   caddy   HTTPS mit automatischem Zertifikat (Let's Encrypt)
-#   backup  tägliche Datenbanksicherung nach ./backups (30 Tage) und, wenn eingerichtet, verschlüsselt außerhalb des Servers
+#   backup  tägliche Datenbanksicherung nach ./backups (30 Tage), Schulungsvideos nach ./backups/media, und, wenn eingerichtet, beides verschlüsselt außerhalb des Servers
 # Start:  cp .env.example .env  (ausfüllen)  &&  docker compose up -d --build
 
 # Gilt für alle Dienste: keine Rechteausweitung im Container, Protokolle laufen die Platte nicht voll
@@ -56,6 +56,8 @@ services:
       AI_MODEL: ${AI_MODEL:-}
       AI_MONTHLY_LIMIT_USD: ${AI_MONTHLY_LIMIT_USD:-10}
       TZ: Europe/Berlin
+    volumes:
+      - media:/media
 
   caddy:
     image: caddy:2-alpine
@@ -96,6 +98,7 @@ services:
       TZ: Europe/Berlin
     volumes:
       - ./backups:/backups
+      - media:/media:ro
       - ./offsite:/offsite:ro
       - restic_cache:/cache
 
@@ -105,6 +108,7 @@ networks:
 
 volumes:
   pgdata:
+  media:
   caddy_data:
   caddy_config:
   restic_cache:

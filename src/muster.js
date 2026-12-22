@@ -5,6 +5,7 @@
 const ops = require('./ops');
 const L = require('./lager');
 const N = require('./nachbestellung');
+const { seedTeam } = require('./team-muster');
 
 const NAME = 'Musterhandel West · Demo';
 const GUEST_DEFAULT = 'geschaeftsfuehrung@musterhandel.demo';
@@ -78,6 +79,8 @@ async function createMusterlauf(c, { user, ip }, { guestEmail, guestName, zweite
   const order = (await c.query(`SELECT * FROM documents WHERE company_id=$1 AND type='Auftrag'`, [co.id])).rows[0];
 
   const second = zweiter ? await addSecondOrder(c, ctx, art) : null;
+
+  await seedTeam(c, ctx);
 
   // Vorführbereiter Zugang für die Geschäftsführung (Rolle Mitarbeiter, Startpasswort nur einmal angezeigt)
   const guest = await addUser(c, ctx, { name: guestName || 'Geschäftsführung (Gast)', email: guestEmail || GUEST_DEFAULT, role: 'member' });
