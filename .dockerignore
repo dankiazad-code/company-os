@@ -4,3 +4,6 @@ backups
 .git
 *.log
 test
+offsite
+backup
+deploy

@@ -2,13 +2,21 @@
 #   db      PostgreSQL 16 (Daten im Volume "pgdata")
 #   app     Company OS
 #   caddy   HTTPS mit automatischem Zertifikat (Let's Encrypt)
-#   backup  tägliche Datenbanksicherung nach ./backups (30 Tage aufbewahrt)
+#   backup  tägliche Datenbanksicherung nach ./backups (30 Tage) und, wenn eingerichtet, verschlüsselt außerhalb des Servers
 # Start:  cp .env.example .env  (ausfüllen)  &&  docker compose up -d --build
+
+# Gilt für alle Dienste: keine Rechteausweitung im Container, Protokolle laufen die Platte nicht voll
+x-basis: &basis
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
 
 services:
   db:
     image: postgres:16-alpine
-    restart: unless-stopped
+    <<: *basis
     environment:
       POSTGRES_DB: cos
       POSTGRES_USER: cos
@@ -20,10 +28,16 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    networks: [intern]
 
   app:
     build: .
-    restart: unless-stopped
+    <<: *basis
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    pids_limit: 200
+    networks: [intern, netz]
     depends_on:
       db:
         condition: service_healthy
@@ -42,7 +56,10 @@ services:
 
   caddy:
     image: caddy:2-alpine
-    restart: unless-stopped
+    <<: *basis
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    networks: [netz]
     depends_on: [app]
     ports:
       - "80:80"
@@ -55,8 +72,11 @@ services:
       - caddy_config:/config
 
   backup:
-    image: postgres:16-alpine
-    restart: unless-stopped
+    build: ./backup
+    <<: *basis
+    init: true
+    cap_drop: [ALL]
+    networks: [intern, netz]
     depends_on:
       db:
         condition: service_healthy
@@ -66,13 +86,22 @@ services:
       PGDATABASE: cos
       PGPASSWORD: ${DB_PASSWORD}
       KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+      OFFSITE_REPO: ${OFFSITE_REPO:-}
+      OFFSITE_PORT: ${OFFSITE_PORT:-23}
+      RESTIC_PASSWORD: ${OFFSITE_PASSWORD:-}
+      RESTIC_CACHE_DIR: /cache
       TZ: Europe/Berlin
     volumes:
       - ./backups:/backups
-      - ./scripts/backup-loop.sh:/backup-loop.sh:ro
-    entrypoint: ["sh", "/backup-loop.sh"]
+      - ./offsite:/offsite:ro
+      - restic_cache:/cache
+
+networks:
+  intern: { internal: true }   # Datenbank ohne Weg ins Internet, für Caddy nicht erreichbar
+  netz: {}
 
 volumes:
   pgdata:
   caddy_data:
   caddy_config:
+  restic_cache:

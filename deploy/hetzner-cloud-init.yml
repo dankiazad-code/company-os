@@ -39,6 +39,7 @@ write_files:
       ENV
       chmod 600 .env
       docker compose up -d --build
+      bash deploy/server-absichern.sh || echo "Absichern unvollständig, bitte erneut ausführen: bash /opt/company-os/deploy/server-absichern.sh"
       echo "FERTIG: https://${IP//./-}.sslip.io"
 
 runcmd:
