@@ -13,6 +13,8 @@ dump() {
     rm -f "$f.tmp"
     echo "[backup] $(date '+%F %T') FEHLER bei der Sicherung" >&2
   fi
+  # Schulungsvideos ändern sich nie, deshalb nur neue kopieren
+  if [ -d /media ]; then mkdir -p /backups/media && cp -au /media/. /backups/media/ || echo "[backup] FEHLER beim Sichern der Videos" >&2; fi
   find /backups -name 'cos-*.dump' -mtime "+$KEEP_DAYS" -exec rm -f {} \;
 }
 

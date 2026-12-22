@@ -14,6 +14,8 @@ const L = require('./lager');
 const { createMusterlauf } = require('./muster');
 const { importOrders } = require('./import');
 const { toCsv } = require('./csv');
+const team = require('./team');
+const schulung = require('./schulung');
 const QR = require('qrcode');
 
 const { q, tx } = db;
@@ -453,6 +455,10 @@ app.get('/lager/:kind/:id', wrap(async (req, res) => {
   res.type('html').send(html);
 }));
 
+// ---------- Schichtplan, Urlaub, Schulung ----------
+app.use('/api/team/trainings', requireAuth, requireCompany, schulung.router);
+app.use('/api/team', requireAuth, requireCompany, team.router);
+
 // ---------- Postausgang ----------
 app.post('/api/outbox/:id/manual', requireAuth, requireCompany, wrap(async (req, res) => {
   const r = await q(`UPDATE outbox SET status='gesendet', sent_at=now(), error='von Hand versendet' WHERE id::text=$1 AND company_id=$2 AND status IN ('ohne_versand','fehler') RETURNING subject`,
@@ -570,6 +576,7 @@ app.delete('/api/users/:id', requireAuth, requireCompany, requireOwner, wrap(asy
   if (req.params.id === req.user.id) throw new UserError('Du kannst dir nicht selbst den Zugang entziehen.');
   if (m.role === 'owner' && await ownerCount(req.company.id) <= 1) throw new UserError('Es muss mindestens einen Inhaber geben.');
   await tx(async c => {
+    await team.onMemberRemoved(c, req.company.id, req.params.id);
     await c.query('DELETE FROM memberships WHERE company_id=$1 AND user_id::text=$2', [req.company.id, req.params.id]);
     await c.query('DELETE FROM sessions WHERE user_id::text=$1 AND company_id=$2', [req.params.id, req.company.id]);
     await ops.audit(c, ctxOf(req), `Zugang von ${m.email} entfernt`);
