@@ -22,6 +22,8 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 - **Lager und Versand**:
   - Artikel mit Verpackungseinheit (z. B. Karton zu 12 Gläsern), Charge und Mindesthaltbarkeit, Lagerplätze, Lager-Team.
   - Einkaufsbestellung, Wareneingang mit Einlagerung, Bestand je Platz mit „reserviert“ und „frei“.
+  - Automatische Nachbestellung: Je Artikel lassen sich Meldebestand, Bestellmenge und Lieferant hinterlegen. Erreicht die verfügbare Ware (frei minus offene Aufträge plus erwartete Lieferungen) den Meldebestand, erscheint im Cockpit ein Bestellvorschlag. Erst die Freigabe legt die Einkaufsbestellung an. An den Lieferanten verschickt das System nichts, es liefert nur den fertigen Bestelltext. „Nicht nötig“ pausiert den Artikel für 7 Tage.
+  - Einkaufsbestellungen lassen sich stornieren, solange kein Eingang gebucht ist.
   - Je Kundenauftrag: Ware zuteilen, Entnahme bestätigen, Lieferschein, Übergabe an den Fahrer (Abholnachweis), Zustellung bestätigen.
   - Die Auftragsverfolgung zeigt auf jeder Station, wer gehandelt hat, welche Menge wo liegt und welcher Beleg dazugehört.
   - Aufträge mit mehreren Artikeln, auch ohne Angebot, mit Bestellnummer des Kunden. Je Artikel ein eigener Steuersatz (z. B. 7 %).
@@ -149,6 +151,7 @@ Aufbau:
 | `src/server.js` | Routen |
 | `src/ops.js` | Fachlogik und Automatisierungen |
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
+| `src/nachbestellung.js` | Bestand je Artikel, Bestellvorschläge, Freigabe |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
 | `src/auth.js` | Passwörter und TOTP |
 | `src/demo.js` | Beispielfirma |

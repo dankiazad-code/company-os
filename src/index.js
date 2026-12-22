@@ -3,6 +3,7 @@
 const db = require('./db');
 const A = require('./auth');
 const ops = require('./ops');
+const N = require('./nachbestellung');
 const { flushOutbox } = require('./mail');
 
 async function bootstrapAdmin() {
@@ -23,8 +24,10 @@ async function runAllTimedRules() {
   const cos = (await db.q('SELECT * FROM companies')).rows;
   let n = 0;
   for (const co of cos) {
-    try { n += await db.tx(c => ops.runTimedRules(c, { company: co, user: null, label: 'Automatik' })); }
-    catch (e) { console.error('[automatik]', co.id, e.message); }
+    try {
+      const ctx = { company: co, user: null, label: 'Automatik' };
+      n += await db.tx(async c => await ops.runTimedRules(c, ctx) + await N.check(c, ctx));
+    } catch (e) { console.error('[automatik]', co.id, e.message); }
   }
   // Abgelaufene Sitzungen aufräumen
   await db.q('DELETE FROM sessions WHERE expires_at < now()');

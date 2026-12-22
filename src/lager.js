@@ -149,6 +149,16 @@ async function addPurchaseOrder(c, ctx, f) {
   return po;
 }
 
+async function cancelPurchaseOrder(c, ctx, id) {
+  const po = await one(c, 'SELECT * FROM purchase_orders WHERE id=$1 AND company_id=$2 FOR UPDATE', [id, ctx.company.id], 'Einkaufsbestellung nicht gefunden.');
+  if (po.status === 'storniert') return { repeated: true, message: `${po.no} ist schon storniert.` };
+  if (po.status !== 'offen') throw new UserError(`${po.no} ist schon eingegangen und lässt sich nicht mehr stornieren.`, 409);
+  await c.query(`UPDATE purchase_orders SET status='storniert' WHERE id=$1`, [po.id]);
+  await audit(c, ctx, `Einkaufsbestellung ${po.no} storniert`);
+  await log(c, ctx, null, `Einkauf: ${po.no} bei ${po.supplier} storniert`, true);
+  return { message: `${po.no} ist storniert. Falls der Lieferant sie schon hat, sag ihm bitte selbst Bescheid.` };
+}
+
 // Kundenauftrag mit Artikel verknüpfen (Lieferhinweis optional)
 async function setOrderArticle(c, ctx, orderId, f) {
   const co = ctx.company;
@@ -179,6 +189,7 @@ async function setOrderArticle(c, ctx, orderId, f) {
 async function receive(c, ctx, poId, f) {
   const co = ctx.company;
   const po = await one(c, 'SELECT * FROM purchase_orders WHERE id=$1 AND company_id=$2 FOR UPDATE', [poId, co.id], 'Einkaufsbestellung nicht gefunden.');
+  if (po.status === 'storniert') throw new UserError(`${po.no} ist storniert. Dazu kann kein Eingang gebucht werden.`, 409);
   const done = (await c.query('SELECT * FROM receipts WHERE po_id=$1', [po.id])).rows[0];
   if (done) return { receipt: done, repeated: true, message: `Eingang ${done.no} ist bereits gebucht. Der Bestand bleibt unverändert.` };
   const a = await artOf(c, co, po.article_id);
@@ -478,7 +489,7 @@ async function overview(db, co) {
 }
 
 module.exports = {
-  whNo, fmtQty, addArticle, updateArticle, addLocation, addStaff, addPurchaseOrder, setOrderArticle,
+  int, lots, whNo, fmtQty, addArticle, updateArticle, addLocation, addStaff, addPurchaseOrder, cancelPurchaseOrder, setOrderArticle,
   receive, allocate, confirmPick, createDeliveryNote, handOver, confirmDelivery, clearDeviation,
   pickLines, traceBatch, traceCsv, checkedRows, overview,
 };
