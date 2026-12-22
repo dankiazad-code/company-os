@@ -10,7 +10,7 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Der Inhaber verwaltet Team, Firmendaten, Preise und Automatisierungen.
   - Mitarbeiter arbeiten mit Kunden und Belegen.
 - **Kunden und Anfragen**: fortlaufende Kundennummern, Einwilligung mit Datum, Suche und Phasen.
-- **Angebote, Aufträge, Rechnungen**: fortlaufende Nummern ohne Lücken (AN-, AB-, RE-), Umsatzsteuer oder Kleinunternehmerregel. Druckansicht ergibt A4 bzw. PDF. Rechnungen sind nicht löschbar, nur stornierbar (GoBD).
+- **Angebote, Aufträge, Rechnungen**: fortlaufende Nummern ohne Lücken (AN-, AB-, RE-), Umsatzsteuer oder Kleinunternehmerregel. Druckansicht ergibt A4 bzw. PDF. Rechnungen sind nicht löschbar, nur stornierbar (GoBD); ein Storno ist ein eigener Beleg (ST-) mit negativen Beträgen, danach lässt sich der Auftrag neu berechnen. Der Inhaber kann Aufträge stornieren, solange nichts gepackt oder berechnet ist.
 - **Automatisierungen** (einzeln schaltbar):
   - Anfrage führt zum Angebotsentwurf.
   - Ein angenommenes Angebot wird zum Auftrag.
@@ -24,8 +24,15 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Einkaufsbestellung, Wareneingang mit Einlagerung, Bestand je Platz mit „reserviert“ und „frei“.
   - Je Kundenauftrag: Ware zuteilen, Entnahme bestätigen, Lieferschein, Übergabe an den Fahrer (Abholnachweis), Zustellung bestätigen.
   - Die Auftragsverfolgung zeigt auf jeder Station, wer gehandelt hat, welche Menge wo liegt und welcher Beleg dazugehört.
-  - Doppelt gesendete Buchungen, Nachdruck und doppelte Übergabe verändern den Bestand nicht (Test `test/lager.test.js`).
-- **Musterlauf für Vorführungen** (Administration → „Musterlauf Oliven anlegen“): legt die Musterfirma „Musterhandel West · Demo“, den Kundenauftrag über 4 Kartons und einen Gast-Zugang (Rolle Mitarbeiter) in einem Schritt an. Erneutes Anlegen ersetzt die alte Musterfirma.
+  - Aufträge mit mehreren Artikeln, auch ohne Angebot, mit Bestellnummer des Kunden. Je Artikel ein eigener Steuersatz (z. B. 7 %).
+  - Zuteilung nach echtem Chargenbestand: kürzestes MHD zuerst, bei Bedarf über mehrere Chargen und Plätze, abgelaufene Ware nie.
+  - Bei der Zustellung werden Bruch und Fehlmenge je Position erfasst. Das Büro klärt die Abweichung, erst danach entsteht die Rechnung, und zwar nur über die angenommene Menge.
+  - Rückruf: Herkunft, Empfänger und Restbestand einer Charge, als Druckseite und CSV.
+  - Doppelt gesendete Buchungen, Nachdruck und doppelte Übergabe verändern den Bestand nicht (Tests `test/lager.test.js` und `test/positionen.test.js`).
+- **Austausch mit dem Warenwirtschaftsprogramm**:
+  - Aufträge einlesen (`POST /api/orders/import`): CSV in UTF-8 mit `bestellnummer; kunde; artikel; menge; preis` (Preis optional), höchstens 2.000 Zeilen, mit Probelauf. `kunde` ist die Kundennummer oder der genaue Name, `artikel` die Artikelnummer. Dieselbe Bestellnummer eines Kunden wird nie doppelt angelegt.
+  - Geprüfte Liefermengen ausgeben (`GET /api/lager/delivery-notes.csv`): nur zugestellte Lieferungen ohne offene Abweichung.
+- **Musterlauf für Vorführungen** (Administration → „Musterlauf Oliven anlegen“): legt die Musterfirma „Musterhandel West · Demo“, den Kundenauftrag über 4 Kartons und einen Gast-Zugang (Rolle Mitarbeiter) in einem Schritt an. Auf Wunsch kommt ein zweiter Auftrag mit drei Artikeln dazu, bei dem zwei Chargen verteilt werden. Erneutes Anlegen ersetzt die alte Musterfirma.
 - **Postausgang**: Jede E-Mail an Kunden wird gespeichert. Mit eingerichtetem Mailserver gehen sie automatisch raus. Ohne Mailserver bleiben sie sichtbar und lassen sich im Mailprogramm öffnen.
 - **Website-Formular**:
   - Öffentlicher Link `/f/<schlüssel>` und Einbettungscode für die eigene Website.
@@ -40,7 +47,8 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 
 ## Was es (noch) nicht kann
 
-- Je Beleg eine Position. Mehrere Positionen pro Angebot kommen als Nächstes. Im Lager heißt das: ein Artikel je Auftrag, keine Teillieferungen.
+- Keine Teillieferungen: Je Auftrag gibt es eine Entnahme und einen Lieferschein. Abgelehnte Ware wird nicht automatisch zurückgebucht.
+- Vor dem Update auf Positionen wurde bei der Entnahme immer die älteste Charge eingetragen. Für diese alten Lieferungen ist die Zuordnung zu Kunden bei einem Rückruf nicht sicher; wo eine Charge dadurch überzogen ist, steht auf der Rückrufliste ein Hinweis.
 - Keine E-Rechnung (ZUGFeRD/XRechnung) und kein automatischer Bankabgleich. Zahlungen bucht man mit „Zahlung buchen“.
 - Kein Logo-Upload.
 
@@ -140,6 +148,8 @@ Aufbau:
 | --- | --- |
 | `src/server.js` | Routen |
 | `src/ops.js` | Fachlogik und Automatisierungen |
+| `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
+| `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
 | `src/auth.js` | Passwörter und TOTP |
 | `src/demo.js` | Beispielfirma |
 | `src/render.js` | Belege und Formular |

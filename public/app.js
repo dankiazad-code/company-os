@@ -50,6 +50,19 @@ const flowOn = id => S.flowsOn[id] !== false;
 const FLOWS = () => S.catalog.flows;
 const PRESETS = () => S.catalog.presets;
 const isOverdue = b => b.type === "Rechnung" && b.status === "offen" && b.due && now() > D(b.due);
+// Positionen eines Belegs; ältere Belege haben nur die eine Leistung im Kopf.
+const linesOf = b => b.lines?.length ? b.lines : [{ pos: 1, article_id: b.article_id, service: b.service, unit: b.unit, qty: b.qty, price: b.price, amount: b.amount, vat_rate: b.vat_rate }];
+const wareOf = b => linesOf(b).filter(l => l.article_id);
+const units = (unit, n) => `${(+n).toLocaleString("de-DE")} ${unit === "Karton" && +n !== 1 ? "Kartons" : unit}`;
+// Grund, warum ein Auftrag noch nicht erledigt werden kann (null = darf erledigt werden)
+function finishBlock(b) {
+  if (!wareOf(b).length) return null;
+  if (!LG) return "Versandstand wird geladen";
+  const { dn } = lgTrace(b);
+  if (!dn?.delivered_at) return "Erledigt erst nach Zustellung";
+  if (dn.deviation === "offen") return "Erst Abweichung klären";
+  return null;
+}
 function decisions() {
   const out = [];
   S.documents.filter(b => b.type === "Angebot" && b.status === "Entwurf").forEach(b => out.push({ kind: "offer", b }));
@@ -101,9 +114,12 @@ function docAction(b) {
   const x = [];
   if (b.type === "Angebot" && b.status === "Entwurf") x.push(`<button class="btn small primary" data-act="release" data-id="${b.id}" type="button">Freigeben</button>`);
   if (b.type === "Angebot" && b.status === "gesendet") x.push(`<button class="btn small" data-act="accept" data-id="${b.id}" type="button">Angenommen</button>`, `<button class="btn small" data-act="decline" data-id="${b.id}" type="button">Abgelehnt</button>`);
-  if (b.type === "Auftrag" && b.status === "in Arbeit") x.push(`<button class="btn small" data-act="finish" data-id="${b.id}" type="button">Erledigt</button>`);
+  if (b.type === "Auftrag" && b.status === "in Arbeit") {
+    const why = finishBlock(b);
+    x.push(why ? `<span class="why">${why}</span>` : `<button class="btn small" data-act="finish" data-id="${b.id}" type="button">Erledigt</button>`);
+  }
   if (b.type === "Rechnung" && b.status === "offen") x.push(`<button class="btn small" data-act="pay" data-id="${b.id}" type="button">Zahlung buchen</button>`);
-  if (b.type === "Auftrag" && b.article_id) x.push(`<button class="btn small" data-ship="${b.id}" type="button">Versand</button>`);
+  if (b.type === "Auftrag" && wareOf(b).length) x.push(`<button class="btn small" data-ship="${b.id}" type="button">Versand</button>`);
   x.push(`<a class="btn small" href="/doc/${b.id}" target="_blank" rel="noopener">Ansehen</a>`);
   return x.join(" ");
 }
@@ -207,20 +223,22 @@ function vKunden() {
 
 /* ---------- Belege ---------- */
 function vBelege() {
+  if (!LG && S.documents.some(b => b.type === "Auftrag" && b.status === "in Arbeit" && wareOf(b).length)) loadLager().catch(e => toast(e.message));
   const dq = (filt.dq || "").toLowerCase();
-  const rows = S.documents.filter(b => (filt.doc === "Alle" || b.type === filt.doc || (filt.doc === "Offen" && ["offen", "Entwurf", "gesendet", "in Arbeit"].includes(b.status))) && (!dq || (b.no + " " + custName(b.customer_id) + " " + b.service).toLowerCase().includes(dq)));
+  const rows = S.documents.filter(b => (filt.doc === "Alle" || b.type === filt.doc || (filt.doc === "Offen" && ["offen", "Entwurf", "gesendet", "in Arbeit"].includes(b.status))) && (!dq || [b.no, custName(b.customer_id), b.customer_ref, ...linesOf(b).map(l => l.service)].join(" ").toLowerCase().includes(dq)));
   const n = now(), mm = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}`;
   const pm = new Date(n.getFullYear(), n.getMonth() - 1, 1), pmm = `${pm.getFullYear()}-${String(pm.getMonth() + 1).padStart(2, "0")}`;
-  return `${banner()}<div class="card"><div class="toolbar"><div class="tabs">${[["Alle", "Alle"], ["Angebot", "Angebote"], ["Auftrag", "Aufträge"], ["Rechnung", "Rechnungen"], ["Offen", "Offen"]].map(([s, l]) => `<button type="button" data-doc="${s}" class="${filt.doc === s ? "on" : ""}">${l}</button>`).join("")}</div>
-  <input type="search" id="dq" placeholder="Nummer, Kunde oder Leistung" value="${esc(filt.dq || "")}" aria-label="Belege suchen" style="flex:1;min-width:180px"><button class="btn" type="button" data-new="angebot">+ Angebot</button>
+  return `${banner()}<div class="card"><div class="toolbar"><div class="tabs">${[["Alle", "Alle"], ["Angebot", "Angebote"], ["Auftrag", "Aufträge"], ["Rechnung", "Rechnungen"], ["Storno", "Stornos"], ["Offen", "Offen"]].map(([s, l]) => `<button type="button" data-doc="${s}" class="${filt.doc === s ? "on" : ""}">${l}</button>`).join("")}</div>
+  <input type="search" id="dq" placeholder="Nummer, Bestellnummer, Kunde oder Artikel" value="${esc(filt.dq || "")}" aria-label="Belege suchen" style="flex:1;min-width:180px"><button class="btn" type="button" data-new="angebot">+ Angebot</button><button class="btn" type="button" data-new="auftrag">+ Auftrag</button><button class="btn" type="button" data-new="import">Aufträge einlesen</button>
   <a class="btn" href="/api/export/invoices.csv?month=${pmm}" download>Export Vormonat</a><a class="btn" href="/api/export/invoices.csv?month=${mm}" download>Export ${n.toLocaleDateString("de-DE", { month: "long" })}</a></div>
-  <div class="tbl-wrap"><table><thead><tr><th>Beleg</th><th>Kunde</th><th>Leistung</th><th>Datum</th><th class="r">Brutto</th><th>Status</th><th></th></tr></thead><tbody>
-  ${rows.map(b => `<tr><td class="num">${esc(b.no)}</td><td>${esc(custName(b.customer_id))}</td><td class="muted">${esc(b.service)}${b.qty != 1 ? " × " + (+b.qty).toLocaleString("de-DE") : ""}</td><td class="num muted">${fmtD(b.date)}</td><td class="r num">${eur2(b.gross)}</td><td>${docPill(b)}</td><td class="r"><div class="row-actions">${docAction(b)}${docMore(b)}</div></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Belege. Sie entstehen automatisch, sobald du einen Kunden mit Leistung anlegst.</td></tr>`}
+  <div class="tbl-wrap"><table class="docs"><thead><tr><th>Beleg</th><th>Kunde</th><th>Leistung</th><th>Datum</th><th class="r">Brutto</th><th>Status</th><th></th></tr></thead><tbody>
+  ${rows.map(b => `<tr><td class="num">${esc(b.no)}${b.customer_ref ? `<br><span class="muted">Best. ${esc(b.customer_ref)}</span>` : ""}</td><td>${esc(custName(b.customer_id))}</td><td class="muted what">${docLines(b)}</td><td class="num muted">${fmtD(b.date)}</td><td class="r num">${eur2(b.gross)}</td><td>${docPill(b)}</td><td class="r"><div class="row-actions">${docAction(b)}${docMore(b)}</div></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Belege. Sie entstehen automatisch, sobald du einen Kunden mit Leistung anlegst.</td></tr>`}
   </tbody></table></div><p class="note">Rechnungen lassen sich nicht löschen (GoBD), nur stornieren. Der Export ist eine CSV-Datei für die Steuerkanzlei. „Ansehen“ öffnet den Beleg zum Drucken oder Speichern als PDF.</p></div>`;
 }
+const docLines = b => linesOf(b).slice(0, 4).map(l => `<div>${esc(l.service)}${+l.qty !== 1 ? ` × ${(+l.qty).toLocaleString("de-DE")}` : ""}</div>`).join("") + (linesOf(b).length > 4 ? `<div>und ${linesOf(b).length - 4} weitere</div>` : "");
 function docMore(b) {
   if (b.type === "Angebot" && ["Entwurf", "abgelehnt"].includes(b.status)) return ` <button class="btn small danger" data-act="delete" data-id="${b.id}" type="button">Löschen</button>`;
-  if (b.type === "Rechnung" && b.status === "offen" && isOwner()) return ` <button class="btn small danger" data-act="cancel" data-id="${b.id}" type="button">Stornieren</button>`;
+  if (((b.type === "Rechnung" && b.status === "offen") || (b.type === "Auftrag" && b.status === "in Arbeit" && !(LG?.picks || []).some(p => p.order_id === b.id && p.status !== "offen"))) && isOwner()) return ` <button class="btn small danger" data-act="cancel" data-id="${b.id}" type="button">Stornieren</button>`;
   return "";
 }
 
@@ -419,7 +437,7 @@ let LG = null;              // Lagerdaten der Firma
 let MUSTER_PENDING = null;  // nach dem Anlegen ohne geöffnete Firma: beim Schließen öffnen
 let lgSel = null;           // ausgewählter Kundenauftrag
 let lgQ = "";
-async function loadLager() { LG = await api("GET", "/api/lager"); render(); }
+async function loadLager() { await fetchLager(); render(); }
 const lgArt = id => LG.articles.find(a => a.id === id);
 const lgLoc = id => LG.locations.find(l => l.id === id);
 const lgStaff = id => LG.staff.find(s => s.id === id);
@@ -428,15 +446,35 @@ const lgStock = (artId, locId) => (LG.stock.find(s => s.article_id === artId && 
 const lgQty = (a, base) => !a ? String(base) : a.per_unit > 1
   ? `${base / a.per_unit} ${a.unit === "Karton" ? (base / a.per_unit === 1 ? "Karton" : "Kartons") : a.unit} = ${base} ${a.base_unit}` : `${base} ${a.base_unit}`;
 const lgWhen = d => d ? `${fmtD(d)}, ${fmtT(d)} Uhr` : "";
-const lgOrders = () => S.documents.filter(b => b.type === "Auftrag" && b.article_id);
+const lgOrders = () => S.documents.filter(b => b.type === "Auftrag" && b.status !== "storniert" && wareOf(b).length);
+const lgPickLines = p => p ? LG.pickLines.filter(l => l.pick_id === p.id) : [];
+const lgBad = l => (l.damaged_units || 0) + (l.missing_units || 0);
+const lgLot = l => `${l.batch ? ` · Charge ${esc(l.batch)}` : ""}${l.best_before ? ` · MHD ${fmtD(l.best_before)}` : ""}`;
 function lgTrace(o) {
   const pick = LG.picks.find(p => p.order_id === o.id);
   const dn = pick && LG.deliveryNotes.find(d => d.pick_id === pick.id);
-  return { pick, dn };
+  return { pick, dn, lines: lgPickLines(pick) };
+}
+// Bedarf je Artikel in Basiseinheiten (mehrere Positionen desselben Artikels zusammen)
+function lgNeed(o) {
+  const m = new Map();
+  wareOf(o).forEach(l => m.set(l.article_id, (m.get(l.article_id) || 0) + (+l.qty) * (lgArt(l.article_id)?.per_unit || 1)));
+  return [...m].map(([id, base]) => ({ a: lgArt(id), base }));
+}
+// Freie Chargen eines Artikels auf Lagerplätzen, kürzestes MHD zuerst, ohne abgelaufene und reservierte Ware
+function lgLots(artId, locId) {
+  return LG.stockBatches.filter(b => b.article_id === artId && !b.expired && b.free_base > 0 && (locId ? b.location_id === locId : lgLoc(b.location_id)?.kind === "lager"));
+}
+const lgFree = artId => lgLots(artId).reduce((x, b) => x + b.free_base, 0);
+const lgShort = o => lgNeed(o).filter(n => lgFree(n.a?.id) < n.base);
+function lgWare(o) {
+  const w = wareOf(o), a = lgArt(w[0].article_id);
+  return `${units(a?.unit || w[0].unit, w[0].qty)} ${a?.sku || w[0].service}${w.length > 1 ? ` und ${w.length - 1} weitere` : ""}`;
 }
 function lgStatus(o) {
   const { pick, dn } = lgTrace(o);
-  if (dn?.delivered_at) return ["zugestellt", "green"];
+  if (dn?.deviation === "offen") return ["Abweichung offen", "crit"];
+  if (dn?.delivered_at) return [dn.deviation === "geklaert" ? "zugestellt, geklärt" : "zugestellt", "green"];
   if (dn?.handed_at) return ["unterwegs", "green"];
   if (dn) return ["Lieferschein erstellt", "warn"];
   if (pick?.status === "gepackt") return ["gepackt, am Versandtor", "warn"];
@@ -444,14 +482,19 @@ function lgStatus(o) {
   return ["Bestellung erfasst", ""];
 }
 function lgAnswer(o) {
-  const a = lgArt(o.article_id), { pick, dn } = lgTrace(o), q = lgQty(a, (+o.qty) * (a?.per_unit || 1));
-  if (dn?.delivered_at) return `Ja, zugestellt: ${dn.received_by} hat die Ware am ${lgWhen(dn.delivered_at)} angenommen. Beleg: Lieferschein ${dn.no}.`;
-  if (dn?.handed_at) return `Ja, Ihre ${q.split(" = ")[0]} sind unterwegs. ${dn.driver}${dn.carrier ? ` (${dn.carrier})` : ""} hat sie am ${lgWhen(dn.handed_at)} mit Lieferschein ${dn.no} übernommen, Tour ${dn.tour}.`;
+  const { pick, dn, lines } = lgTrace(o), w = wareOf(o), a = lgArt(w[0].article_id);
+  const same = w.every(l => l.unit === w[0].unit); // „40 Kartons“, bei gemischten Einheiten „3 Artikel“
+  const q = same ? units(a?.unit || w[0].unit, w.reduce((n, l) => n + +l.qty, 0)) : `${w.length} Artikel`;
+  if (dn?.delivered_at) {
+    const bad = lines.reduce((x, l) => x + lgBad(l), 0);
+    return `Ja, zugestellt: ${dn.received_by} hat die Ware am ${lgWhen(dn.delivered_at)} angenommen. Beleg: Lieferschein ${dn.no}.${bad ? ` ${bad} von ${dn.qty_units} Packstücken waren beschädigt oder fehlten${dn.deviation === "offen" ? ", das klären wir gerade" : ". Berechnet wird nur die angenommene Ware"}.` : ""}`;
+  }
+  if (dn?.handed_at) return `Ja, Ihre ${q} sind unterwegs. ${dn.driver}${dn.carrier ? ` (${dn.carrier})` : ""} hat sie am ${lgWhen(dn.handed_at)} mit Lieferschein ${dn.no} übernommen, Tour ${dn.tour}.`;
   if (dn) return `Noch nicht unterwegs: Die Ware ist gepackt und Lieferschein ${dn.no} liegt bereit. Die Abholung steht noch aus.`;
   if (pick?.status === "gepackt") return `Noch nicht unterwegs: ${lgName(pick.picker_id)} hat die Ware gepackt, sie steht auf ${lgLoc(pick.to_loc)?.code}. Der Lieferschein fehlt noch.`;
-  if (pick) return `Noch nicht unterwegs: ${q} sind für Sie auf ${lgLoc(pick.from_loc)?.code} reserviert und werden als Nächstes gepackt.`;
-  const free = LG.locations.filter(l => l.kind === "lager").reduce((x, l) => x + lgStock(o.article_id, l.id), 0) - (LG.reserved.find(r => r.article_id === o.article_id)?.qty_base || 0);
-  return free >= (+o.qty) * (a?.per_unit || 1) ? `Ihre Bestellung ${o.no} ist erfasst. Die Ware ist im Lager und wird als Nächstes für Sie reserviert.` : `Ihre Bestellung ${o.no} ist erfasst. Die Ware ist noch nicht im Lager, der Wareneingang steht aus.`;
+  if (pick) return `Noch nicht unterwegs: Ihre ${q} sind im Lager reserviert und werden als Nächstes gepackt.`;
+  const short = lgShort(o);
+  return `Ihre Bestellung ${o.customer_ref || o.no} ist erfasst. ${!short.length ? "Die Ware ist im Lager und wird als Nächstes für Sie reserviert." : w.length > 1 && short.length < lgNeed(o).length ? `Es fehlt noch: ${short.map(n => n.a?.name).join(", ")}.` : "Die Ware ist noch nicht im Lager, der Wareneingang steht aus."}`;
 }
 
 function vLager() {
@@ -462,56 +505,65 @@ function vLager() {
   const orders = lgOrders().filter(o => {
     if (!q) return true;
     const { pick, dn } = lgTrace(o);
-    return [o.no, custName(o.customer_id), o.service, pick?.no, dn?.no, dn?.tour, dn?.driver].join(" ").toLowerCase().includes(q);
+    return [o.no, o.customer_ref, custName(o.customer_id), ...linesOf(o).map(l => l.service), pick?.no, dn?.no, dn?.tour, dn?.driver].join(" ").toLowerCase().includes(q);
   });
   if (lgSel && !S.documents.some(d => d.id === lgSel)) lgSel = null;
   const sel = lgSel ? S.documents.find(d => d.id === lgSel) : (q && orders.length === 1 ? orders[0] : null);
   return `${banner()}
-  <div class="card"><div class="toolbar"><input type="search" id="lq" placeholder="Auftrag, Kunde, Lieferschein, Tour oder Fahrer suchen" value="${esc(lgQ)}" aria-label="Kundenauftrag suchen" style="flex:1;min-width:240px"></div>
+  <div class="card"><div class="toolbar"><input type="search" id="lq" placeholder="Auftrag, Bestellnummer, Kunde, Lieferschein, Tour oder Fahrer" value="${esc(lgQ)}" aria-label="Kundenauftrag suchen" style="flex:1;min-width:220px">
+  <button class="btn primary" type="button" data-new="auftrag">+ Auftrag</button><button class="btn" type="button" data-new="import">Aufträge einlesen</button><a class="btn" href="/api/lager/delivery-notes.csv" download>Geprüfte Mengen (CSV)</a></div>
   ${sel ? lgTraceCard(sel) : ""}
   <div class="tbl-wrap"><table><thead><tr><th>Auftrag</th><th>Kunde</th><th>Ware</th><th>Datum</th><th>Versand</th></tr></thead><tbody>
-  ${orders.map(o => { const [t, c] = lgStatus(o); const a = lgArt(o.article_id); return `<tr class="click${sel && sel.id === o.id ? " sel" : ""}" data-lgo="${o.id}" tabindex="0"><td class="num"><b style="font-weight:500">${esc(o.no)}</b></td><td>${esc(custName(o.customer_id))}</td><td class="muted">${esc(lgQty(a, (+o.qty) * (a?.per_unit || 1)).split(" = ")[0])} ${esc(a?.sku || "")}</td><td class="num muted">${fmtD(o.date)}</td><td><span class="pill ${c}">${esc(t)}</span></td></tr>`; }).join("")
-    || `<tr><td colspan="5" class="muted">${lgOrders().length ? "Keine Treffer." : "Noch kein Auftrag mit Lagerware. Ein Angebot über einen Lagerartikel wird nach der Annahme zum Auftrag und erscheint hier."}</td></tr>`}
+  ${orders.map(o => { const [t, c] = lgStatus(o); return `<tr class="click${sel && sel.id === o.id ? " sel" : ""}" data-lgo="${o.id}" tabindex="0"><td class="num"><b style="font-weight:500">${esc(o.no)}</b>${o.customer_ref ? `<br><span class="muted">Best. ${esc(o.customer_ref)}</span>` : ""}</td><td>${esc(custName(o.customer_id))}</td><td class="muted">${esc(lgWare(o))}</td><td class="num muted">${fmtD(o.date)}</td><td><span class="pill ${c}">${esc(t)}</span></td></tr>`; }).join("")
+    || `<tr><td colspan="5" class="muted">${lgOrders().length ? "Keine Treffer." : "Noch kein Auftrag mit Lagerware. Lege oben einen Auftrag an oder lies Aufträge aus dem Warenwirtschaftsprogramm ein."}</td></tr>`}
   </tbody></table></div></div>
   ${lgStockCard()}
+  ${lgBatchCard()}
+  ${lgRecallCard()}
   <div class="grid c11">${lgInboundCard()}${lgMasterCard()}</div>
   ${lgMovesCard()}`;
 }
 
+// Zeilen einer Entnahme als kurze Liste: Artikel, Menge, Platz, Charge, MHD
+const lgLineList = (lines, extra) => `<ul class="lots">${lines.map(l => { const a = lgArt(l.article_id); return `<li><b>${esc(a?.sku)}</b> ${esc(lgQty(a, l.qty_base))} · von ${esc(lgLoc(l.from_loc)?.code || "–")}${lgLot(l)}${extra ? extra(l) : ""}</li>`; }).join("")}</ul>`;
 function lgTraceCard(o) {
-  const cu = cust(o.customer_id), a = lgArt(o.article_id), { pick, dn } = lgTrace(o);
-  const need = (+o.qty) * (a?.per_unit || 1);
-  const rec = LG.receipts.filter(r => r.article_id === o.article_id && (!pick || r.location_id === pick.from_loc))[0];
-  const po = LG.purchaseOrders.find(p => p.article_id === o.article_id && p.status === "offen");
-  const recPo = rec && LG.purchaseOrders.find(p => p.id === rec.po_id);
-  const st = (done, cur, n, title, who, body, act) => `<li class="${done ? "done" : cur ? "cur" : ""}"><span class="s">${done ? "✓" : n}</span><div class="grow"><b>${title}</b>${who ? `<span class="who">${who}</span>` : ""}${body ? `<div class="d">${body}</div>` : ""}</div>${act ? `<div class="row-actions">${act}</div>` : ""}</li>`;
+  const cu = cust(o.customer_id), { pick, dn, lines } = lgTrace(o), need = lgNeed(o), multi = need.length > 1;
+  const st = (done, cur, n, title, who, body, act) => `<li class="${done ? "done" : cur ? "cur" : ""}"${cur && !done ? ' aria-current="step"' : ""}><span class="s">${done ? "✓" : n}</span><div class="grow"><b>${title}</b>${who ? `<span class="who">${who}</span>` : ""}${body ? `<div class="d">${body}</div>` : ""}</div>${act ? `<div class="row-actions">${act}</div>` : ""}</li>`;
   const link = (href, t) => `<a class="btn small" href="${href}" target="_blank" rel="noopener">${t}</a>`;
   const addr = [cu?.street, [cu?.zip, cu?.city].filter(Boolean).join(" ")].filter(Boolean).join(", ");
-  const s1 = true, s2 = !!rec, s4 = !!pick, s5 = pick && pick.status !== "offen", s6 = !!dn, s7 = !!dn?.handed_at, s8 = !!dn?.delivered_at;
-  const nextIdx = [s2, s2, s4, s5, s6, s7, s8].findIndex(x => !x);
-  const cur = i => nextIdx === i;
+  const short = pick ? [] : lgShort(o);
+  const inv = S.documents.find(b => b.type === "Rechnung" && b.from_no === o.no && b.status !== "storniert");
+  const done = [true, !short.length, !short.length, !!pick, !!pick && pick.status !== "offen", !!dn, !!dn?.handed_at, !!dn?.delivered_at && dn.deviation !== "offen", o.status === "erledigt"];
+  const next = done.indexOf(false), cur = i => i === next;
+  // Eingänge zu den Artikeln dieses Auftrags, nach der Zuteilung nur die wirklich verwendeten Chargen
+  const recs = LG.receipts.filter(r => pick ? lines.some(l => l.article_id === r.article_id && l.batch === r.batch) : need.some(n => n.a?.id === r.article_id));
+  const pos = LG.purchaseOrders.filter(p => p.status === "offen" && short.some(n => n.a?.id === p.article_id));
+  const need1 = need.map(n => `${lgQty(n.a, n.base)} ${n.a?.sku || ""}`);
+  const bad = lines.filter(lgBad), badN = bad.reduce((x, l) => x + lgBad(l), 0), why = finishBlock(o);
   return `<div class="trace">
-  <div class="trace-head"><div><div class="muted" style="font-size:12.5px">Kundenauftrag</div><h2 class="num">${esc(o.no)} · ${esc(cu?.name || "")}</h2>
-    <div class="muted">${esc(lgQty(a, need))} ${esc(a?.sku || "")} · ${esc(addr)}${o.ship_hint ? ` · <b>${esc(o.ship_hint)}</b>` : ""}</div></div>
+  <div class="trace-head"><div><div class="muted" style="font-size:12.5px">Kundenauftrag${o.customer_ref ? ` · Bestellnummer des Kunden: ${esc(o.customer_ref)}` : ""}</div><h2 class="num">${esc(o.no)} · ${esc(cu?.name || "")}</h2>
+    <div class="muted">${multi ? `${need.length} Artikel` : esc(need1[0])}${addr ? ` · ${esc(addr)}` : ""}${o.ship_hint ? ` · <b>${esc(o.ship_hint)}</b>` : ""}</div></div>
     <div class="row-actions">${link(`/doc/${o.id}`, "Auftrag ansehen")}<button class="btn small" type="button" data-lgclose>Schließen</button></div></div>
   <div class="answer"><span>Antwort an den Kunden</span>${esc(lgAnswer(o))}</div>
   <ol class="stations">
-  ${st(s1, false, 1, "Bestellung eingegangen", `erfasst ${lgWhen(o.date)}${o.from_no ? ` aus Angebot ${esc(o.from_no)}` : ""} · Kanal: ${esc(cu?.source || "–")}`, `${esc(lgQty(a, need))} für ${esc(cu?.name || "")}`, "")}
-  ${st(s2, cur(0), 2, "Ware vom Lieferanten angenommen", rec ? `${esc(lgName(rec.staff_id))} · ${lgWhen(rec.created_at)}` : po ? `erwartet: ${esc(po.no)} bei ${esc(po.supplier)} über ${esc(lgQty(a, po.qty_units * (a?.per_unit || 1)).split(" = ")[0])}` : "keine offene Einkaufsbestellung",
-    rec ? `Eingang <b>${esc(rec.no)}</b> zu ${esc(recPo?.no || "")} · Lieferantenbeleg ${esc(rec.supplier_doc || "–")} · ${esc(lgQty(a, rec.qty_base))}${rec.batch ? ` · Charge ${esc(rec.batch)}` : ""}${rec.best_before ? ` · MHD ${fmtD(rec.best_before)}` : ""}` : "",
-    rec ? link(`/lager/we/${rec.id}`, "Eingangsbeleg") : po ? `<button class="btn small primary" type="button" data-lgrec="${po.id}">Wareneingang buchen</button>` : `<button class="btn small" type="button" data-lg="po">+ Einkaufsbestellung</button>`)}
-  ${st(s2, false, 3, "Eingelagert", rec ? `Platz ${esc(lgLoc(rec.location_id)?.code)} · ${esc(lgLoc(rec.location_id)?.name)}` : "", rec ? `Dort liegen jetzt <b>${esc(lgQty(a, lgStock(a.id, rec.location_id)))}</b>` : "", "")}
-  ${st(s4, cur(2), 4, "Ware für diesen Auftrag zugeteilt", pick ? `Entnahmeauftrag ${esc(pick.no)} · ${lgWhen(pick.created_at)}` : "",
-    pick ? `${esc(lgQty(a, pick.qty_base))} von <b>${esc(lgLoc(pick.from_loc)?.code)}</b> nach <b>${esc(lgLoc(pick.to_loc)?.code)}</b>${pick.batch ? ` · Charge ${esc(pick.batch)}` : ""}` : "",
-    pick ? link(`/lager/pl/${pick.id}`, "Entnahmeauftrag") : s2 ? `<button class="btn small primary" type="button" data-lgalloc="${o.id}">Ware zuteilen</button>` : "")}
-  ${st(s5, cur(3), 5, "Entnommen, geprüft und gepackt", s5 ? `${esc(lgName(pick.picker_id))} · ${lgWhen(pick.picked_at)}` : "", s5 ? `${pick.qty_units} Versandstücke stehen auf <b>${esc(lgLoc(pick.to_loc)?.code)}</b> bereit` : "",
-    pick && !s5 ? `<button class="btn small primary" type="button" data-lgpick="${pick.id}">Entnahme bestätigen</button>` : "")}
-  ${st(s6, cur(4), 6, "Lieferschein erstellt", dn ? `${esc(lgName(dn.staff_id))} · ${lgWhen(dn.created_at)}` : "", dn ? `Lieferschein <b>${esc(dn.no)}</b> · ${dn.packages} Packstücke${dn.ship_hint ? ` · ${esc(dn.ship_hint)}` : ""}` : "",
-    dn ? link(`/lager/ls/${dn.id}`, "Lieferschein öffnen") : s5 ? `<button class="btn small primary" type="button" data-lgdn="${pick.id}">Lieferschein erstellen</button>` : "")}
-  ${st(s7, cur(5), 7, "An den Fahrer übergeben", s7 ? `${esc(lgName(dn.handed_by))} an ${esc(dn.driver)}${dn.carrier ? ` · ${esc(dn.carrier)}` : ""} · ${lgWhen(dn.handed_at)}` : "", s7 ? `Tour <b>${esc(dn.tour)}</b> · ${dn.packages} Packstücke mit ${esc(dn.no)}` : "",
-    s7 ? link(`/lager/wa/${dn.id}`, "Abholnachweis") : dn ? `<button class="btn small primary" type="button" data-lgho="${dn.id}">An Fahrer übergeben</button>` : "")}
-  ${st(s8, cur(6), 8, "Beim Kunden zugestellt", s8 ? `angenommen von ${esc(dn.received_by)} · ${lgWhen(dn.delivered_at)}` : "", s7 && !s8 ? `Gilt erst mit Empfangsbestätigung` : "",
-    s7 && !s8 ? `<button class="btn small" type="button" data-lgdel="${dn.id}">Zustellung bestätigen</button>` : "")}
+  ${st(true, false, 1, "Bestellung eingegangen", `erfasst ${lgWhen(o.date)}${o.from_no ? ` aus Angebot ${esc(o.from_no)}` : ""}`, `<ul class="lots">${linesOf(o).map(l => { const a = lgArt(l.article_id); return `<li>${a ? `<b>${esc(a.sku)}</b> ${esc(a.name)} · ${esc(lgQty(a, (+l.qty) * a.per_unit))}` : `${esc(l.service)} · ${esc(units(l.unit, l.qty))}`}</li>`; }).join("")}</ul>`, "")}
+  ${st(done[1], cur(1), 2, "Ware vom Lieferanten angenommen", done[1] ? "" : pos.length ? pos.map(p => `erwartet: ${esc(p.no)} bei ${esc(p.supplier)} über ${esc(units(lgArt(p.article_id)?.unit, p.qty_units))} ${esc(lgArt(p.article_id)?.sku)}`).join("<br>") : "keine offene Einkaufsbestellung",
+    `${short.length ? `<div>Es fehlen noch: ${short.map(n => `<b>${esc(lgQty(n.a, n.base - lgFree(n.a?.id)))}</b> ${esc(n.a?.sku)}`).join(", ")}</div>` : ""}${recs.length ? `<ul class="lots">${recs.slice(0, 6).map(r => `<li>${esc(lgArt(r.article_id)?.sku)}: <a href="/lager/we/${r.id}" target="_blank" rel="noopener">${esc(r.no)}</a> · ${esc(lgName(r.staff_id))}, ${lgWhen(r.created_at)}${lgLot(r)}</li>`).join("")}</ul>` : ""}`,
+    done[1] ? "" : pos.length ? pos.map(p => `<button class="btn small primary" type="button" data-lgrec="${p.id}">Wareneingang buchen${pos.length > 1 ? ` (${esc(lgArt(p.article_id)?.sku)})` : ""}</button>`).join("") : `<button class="btn small" type="button" data-lg="po">+ Einkaufsbestellung</button>`)}
+  ${st(done[2], false, 3, "Eingelagert", "", done[2] && !pick ? `Frei im Lager: ${need.map(n => `<b>${esc(lgQty(n.a, lgFree(n.a.id)))}</b> ${esc(n.a.sku)}`).join(", ")}` : pick ? `Lagerplätze: ${esc([...new Set(lines.map(l => l.from_code))].join(", "))}` : "", "")}
+  ${st(done[3], cur(3), 4, "Ware für diesen Auftrag zugeteilt", pick ? `Entnahmeauftrag ${esc(pick.no)} · ${lgWhen(pick.created_at)} · nach ${esc(lgLoc(pick.to_loc)?.code)}` : "", pick ? lgLineList(lines) : "",
+    pick ? link(`/lager/pl/${pick.id}`, "Entnahmeauftrag") : done[1] ? `<button class="btn small primary" type="button" data-lgalloc="${o.id}">Ware zuteilen</button>` : "")}
+  ${st(done[4], cur(4), 5, "Entnommen, geprüft und gepackt", done[4] ? `${esc(lgName(pick.picker_id))} · ${lgWhen(pick.picked_at)}` : "", done[4] ? `${pick.qty_units} Versandstücke ${done[6] ? "standen" : "stehen"} auf <b>${esc(lgLoc(pick.to_loc)?.code)}</b> bereit` : "",
+    pick && !done[4] ? `<button class="btn small primary" type="button" data-lgpick="${pick.id}">Entnahme bestätigen</button><button class="btn small" type="button" data-lgre="${o.id}">Neu zuteilen</button>` : "")}
+  ${st(done[5], cur(5), 6, "Lieferschein erstellt", dn ? `${esc(lgName(dn.staff_id))} · ${lgWhen(dn.created_at)}` : "", dn ? `Lieferschein <b>${esc(dn.no)}</b> · ${dn.packages} Packstücke${dn.ship_hint ? ` · ${esc(dn.ship_hint)}` : ""}` : "",
+    dn ? link(`/lager/ls/${dn.id}`, "Lieferschein öffnen") : done[4] ? `<button class="btn small primary" type="button" data-lgdn="${pick.id}">Lieferschein erstellen</button>` : "")}
+  ${st(done[6], cur(6), 7, "An den Fahrer übergeben", done[6] ? `${esc(lgName(dn.handed_by))} an ${esc(dn.driver)}${dn.carrier ? ` · ${esc(dn.carrier)}` : ""} · ${lgWhen(dn.handed_at)}` : "", done[6] ? `Tour <b>${esc(dn.tour)}</b> · ${dn.packages} Packstücke mit ${esc(dn.no)}` : "",
+    done[6] ? link(`/lager/wa/${dn.id}`, "Abholnachweis") : dn ? `<button class="btn small primary" type="button" data-lgho="${dn.id}">An Fahrer übergeben</button>` : "")}
+  ${st(done[7], cur(7), 8, "Beim Kunden zugestellt", dn?.delivered_at ? `angenommen von ${esc(dn.received_by)} · ${lgWhen(dn.delivered_at)}` : done[6] ? "Gilt erst mit Empfangsbestätigung" : "",
+    dn?.delivered_at ? `<b>${dn.qty_units - badN} von ${dn.qty_units}</b> Packstücken angenommen${bad.length ? `<ul class="lots">${bad.map(l => `<li class="bad"><b>${esc(lgArt(l.article_id)?.sku)}</b>${lgLot(l)}: ${[l.damaged_units ? `${l.damaged_units} Bruch` : "", l.missing_units ? `${l.missing_units} fehlt` : ""].filter(Boolean).join(", ")}</li>`).join("")}</ul>` : ""}${dn.deviation_note ? `<div style="white-space:pre-line">${esc(dn.deviation_note)}</div>` : ""}${dn.deviation === "geklaert" ? `<div>Abweichung geklärt am ${lgWhen(dn.cleared_at)}${dn.cleared_by_name ? ` von ${esc(dn.cleared_by_name)}` : ""}</div>` : ""}` : "",
+    dn?.deviation === "offen" ? `<button class="btn small primary" type="button" data-lgclear="${dn.id}">Abweichung klären</button>` : done[6] && !dn.delivered_at ? `<button class="btn small primary" type="button" data-lgdel="${dn.id}">Zustellung bestätigen</button>` : "")}
+  ${st(done[8], cur(8), 9, "Erledigt und abgerechnet", inv ? `Rechnung ${esc(inv.no)} über ${eur2(inv.gross)}` : done[8] ? "ohne Rechnung abgeschlossen" : why ? esc(why) : "Berechnet wird nur die angenommene Ware", "",
+    inv ? link(`/doc/${inv.id}`, "Rechnung ansehen") : !done[8] && !why && o.status === "in Arbeit" ? `<button class="btn small primary" type="button" data-act="finish" data-id="${o.id}">Erledigt, Rechnung erstellen</button>` : "")}
   </ol></div>`;
 }
 
@@ -519,11 +571,51 @@ function lgStockCard() {
   const rows = LG.articles.map(a => {
     const per = LG.locations.map(l => [l, lgStock(a.id, l.id)]).filter(([, n]) => n);
     const total = per.reduce((x, [, n]) => x + n, 0), res = LG.reserved.find(r => r.article_id === a.id)?.qty_base || 0;
+    const mine = LG.stockBatches.filter(b => b.article_id === a.id), old = mine.filter(b => b.expired).reduce((x, b) => x + b.free_base, 0);
+    const free = mine.filter(b => !b.expired).reduce((x, b) => x + b.free_base, 0);
     return `<tr><td style="white-space:nowrap"><b style="font-weight:500">${esc(a.sku)}</b><br><span class="muted">${esc(a.name)}</span></td><td>${per.map(([l, n]) => `<div class="num">${esc(l.code)}: ${esc(lgQty(a, n))}</div>`).join("") || `<span class="muted">–</span>`}</td>
-      <td class="r num">${esc(lgQty(a, total))}</td><td class="r num">${esc(lgQty(a, res))}</td><td class="r num"><b>${esc(lgQty(a, total - res))}</b></td></tr>`;
+      <td class="r num">${esc(lgQty(a, total))}</td><td class="r num">${esc(lgQty(a, res))}</td><td class="r num"><b>${esc(lgQty(a, free))}</b>${old ? `<br><span class="pill crit">${esc(lgQty(a, old))} abgelaufen</span>` : ""}</td></tr>`;
   }).join("");
   return `<div class="card"><h2>Bestand</h2><p class="hint">Physisch im Haus, für Kunden reserviert und frei verfügbar</p>
   <div class="tbl-wrap"><table><thead><tr><th>Artikel</th><th>Plätze</th><th class="r">Im Haus</th><th class="r">Reserviert</th><th class="r">Frei</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+function lgBatchCard() {
+  const rows = LG.stockBatches.map(b => ({ ...b, a: lgArt(b.article_id), l: lgLoc(b.location_id) }))
+    .sort((x, y) => (x.a?.sku || "").localeCompare(y.a?.sku || "") || (x.best_before ? +D(x.best_before) : Infinity) - (y.best_before ? +D(y.best_before) : Infinity) || (x.l?.code || "").localeCompare(y.l?.code || ""));
+  const age = ({ expired, best_before: bb }) => expired ? ` <span class="pill crit">abgelaufen</span>` : bb && D(bb) - now() < 30 * DAY ? ` <span class="pill warn">läuft bald ab</span>` : "";
+  return `<div class="card"><h2>Bestand nach Charge</h2><p class="hint">Kürzestes Mindesthaltbarkeitsdatum zuerst, in dieser Reihenfolge wird zugeteilt. Abgelaufene Ware wird nie zugeteilt.</p>
+  <div class="tbl-wrap"><table><thead><tr><th>Artikel</th><th>Charge</th><th>MHD</th><th>Platz</th><th class="r">Menge</th><th><span class="sr">Rückruf</span></th></tr></thead><tbody>
+  ${rows.map(b => `<tr><td><b style="font-weight:500">${esc(b.a?.sku)}</b></td><td>${esc(b.batch || "–")}</td><td class="num">${b.best_before ? fmtD(b.best_before) + age(b) : "–"}</td><td>${esc(b.l?.code)}</td><td class="r num">${esc(lgQty(b.a, b.qty_base))}</td><td class="r">${b.batch ? `<button class="btn small" type="button" data-recall="${esc(b.batch)}" aria-label="Charge ${esc(b.batch)} verfolgen">Verfolgen</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">Noch kein Bestand.</td></tr>`}
+  </tbody></table></div></div>`;
+}
+/* Rückruf: Wer hat diese Charge bekommen? Das Ergebnis wird mit jedem Laden des Lagers erneuert, nie veraltet gezeigt. */
+let RC = { q: "", data: null, err: "", at: null };
+async function fetchLager() {
+  const [lg] = await Promise.all([api("GET", "/api/lager"), RC.data ? loadRecall() : null]);
+  LG = lg;
+}
+async function loadRecall() {
+  try { RC = { ...RC, data: await api("GET", `/api/lager/batches/${encodeURIComponent(RC.q)}`), err: "", at: now() }; } catch (e) { RC = { ...RC, data: null, err: e.message }; }
+}
+async function recall(batch) {
+  RC = { q: batch.trim(), data: null, err: "", at: null };
+  if (!RC.q) RC.err = "Bitte eine Charge eingeben.";
+  else await loadRecall();
+  render(); $("#recall")?.scrollIntoView({ block: "start" });
+}
+function lgRecallCard() {
+  const known = [...new Set(LG.receipts.map(r => r.batch).filter(Boolean))].sort(), d = RC.data;
+  const u = encodeURIComponent(d?.batch || "");
+  const tbl = (title, head, rows, empty) => `<h3 class="sec">${title}</h3><div class="tbl-wrap"><table><thead><tr>${head.map(h => `<th${h[0] === ">" ? ' class="r"' : ""}>${h.replace(">", "")}</th>`).join("")}</tr></thead><tbody>${rows.join("") || `<tr><td colspan="${head.length}" class="muted">${empty}</td></tr>`}</tbody></table></div>`;
+  return `<div class="card" id="recall"><h2>Rückruf: Wer hat diese Charge bekommen?</h2><p class="hint">Zeigt Lieferant, alle belieferten Kunden und den Rest im Lager</p>
+  <form class="toolbar" id="rcForm"><label class="sr" for="rcq">Charge</label><input type="search" id="rcq" list="rcList" placeholder="Charge, z. B. ${esc(known[0] || "OL-D01")}" value="${esc(RC.q)}" autocomplete="off"><datalist id="rcList">${known.map(b => `<option value="${esc(b)}">`).join("")}</datalist><button class="btn primary" type="submit">Suchen</button>
+  ${d ? `<a class="btn" href="/lager/charge/${u}" target="_blank" rel="noopener">Drucken</a><a class="btn" href="/api/lager/batches/${u}?format=csv" download>CSV</a>` : ""}</form>
+  ${RC.err ? `<p class="err" role="alert">${esc(RC.err)}</p>` : ""}
+  ${d ? `<div role="status"><p style="margin:0 0 6px"><b>Charge ${esc(d.batch)}:</b> Belieferte Kunden: ${new Set(d.shipped.map(x => x.customer_no)).size} · Ausgelieferte Einheiten: ${d.shipped.reduce((x, y) => x + y.units, 0)} · Noch im Haus: ${d.on_hand.reduce((x, y) => x + y.units, 0)} <span class="muted">· Stand ${fmtT(RC.at)}</span></p>${d.warning ? `<p class="err">${esc(d.warning)}</p>` : ""}</div>
+  ${tbl("Ausgeliefert an", ["Kunde", "Auftrag", "Lieferschein", "Datum", ">Geliefert", ">Angenommen", ">Bruch", ">Fehlt"], d.shipped.map(x => `<tr><td><b style="font-weight:500">${esc(x.customer)}</b>${x.phone || x.email ? `<br><span class="muted">${esc([x.phone, x.email].filter(Boolean).join(" · "))}</span>` : ""}</td><td class="num">${esc(x.order_no)}</td><td class="num">${esc(x.dn_no)}</td><td class="num">${x.date ? fmtD(x.date) : "–"}</td><td class="r num">${esc(units(x.unit, x.units))}</td><td class="r num">${x.accepted === null ? "offen" : x.accepted}</td><td class="r num">${x.damaged}</td><td class="r num">${x.missing}</td></tr>`), "Diese Charge ging noch an keinen Kunden.")}
+  ${tbl("Noch im Haus", ["Platz", "Artikel", ">Menge"], d.on_hand.map(x => `<tr><td>${esc(x.location)}</td><td>${esc(x.article)}</td><td class="r num">${esc(units(x.unit, x.units))}</td></tr>`), "Nichts mehr im Haus.")}
+  ${tbl("Eingegangen von", ["Lieferant", "Eingang", "Artikel", "Datum", "MHD", ">Menge"], d.received.map(x => `<tr><td>${esc(x.supplier)}</td><td class="num">${esc(x.no)}</td><td>${esc(x.article)}</td><td class="num">${fmtD(x.date)}</td><td class="num">${x.best_before ? fmtD(x.best_before) : "–"}</td><td class="r num">${esc(units(x.unit, x.qty))}</td></tr>`), "Kein Wareneingang zu dieser Charge.")}` : ""}
+  </div>`;
 }
 function lgInboundCard() {
   return `<div class="card"><div class="toolbar"><div><h2>Einkauf und Wareneingang</h2><p class="hint" style="margin:0">Erwartete Lieferungen und gebuchte Eingänge</p></div><div style="flex:1"></div><button class="btn small" type="button" data-lg="po">+ Einkaufsbestellung</button></div>
@@ -535,14 +627,14 @@ function lgInboundCard() {
 function lgMovesCard() {
   const kind = { eingang: "Eingang", entnahme: "Umlagerung", ausgang: "Ausgang" };
   return `<div class="card"><h2>Bewegungen</h2><p class="hint">Jede Bestandsänderung mit Beleg, Person und Zeit</p>
-  <div class="tbl-wrap"><table><thead><tr><th>Zeit</th><th>Art</th><th>Beleg</th><th>Von → Nach</th><th class="r">Menge</th><th>Person</th></tr></thead><tbody>
-  ${LG.moves.slice(0, 12).map(m => `<tr><td class="num muted">${fmtDs(m.created_at)} ${fmtT(m.created_at)}</td><td>${kind[m.kind]}</td><td class="num">${esc(m.ref)}</td><td>${esc(lgLoc(m.from_loc)?.code || "Lieferant")} → ${esc(lgLoc(m.to_loc)?.code || "Kunde")}</td><td class="r num">${esc(lgQty(lgArt(m.article_id), m.qty_base))}</td><td>${esc(lgName(m.staff_id))}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">Noch keine Bewegungen.</td></tr>`}
+  <div class="tbl-wrap"><table><thead><tr><th>Zeit</th><th>Art</th><th>Beleg</th><th>Ware</th><th>Von → Nach</th><th class="r">Menge</th><th>Person</th></tr></thead><tbody>
+  ${LG.moves.slice(0, 12).map(m => `<tr><td class="num muted">${fmtDs(m.created_at)} ${fmtT(m.created_at)}</td><td>${kind[m.kind]}</td><td class="num">${esc(m.ref)}</td><td>${esc(lgArt(m.article_id)?.sku)}${m.batch ? `<br><span class="muted">${esc(m.batch)}</span>` : ""}</td><td>${esc(lgLoc(m.from_loc)?.code || "Lieferant")} → ${esc(lgLoc(m.to_loc)?.code || "Kunde")}</td><td class="r num">${esc(lgQty(lgArt(m.article_id), m.qty_base))}</td><td>${esc(lgName(m.staff_id))}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Bewegungen.</td></tr>`}
   </tbody></table></div></div>`;
 }
 function lgMasterCard() {
   return `<div class="card"><div class="toolbar"><div><h2>Stammdaten</h2><p class="hint" style="margin:0">Artikel, Plätze und Lager-Team</p></div></div>
-  <div class="row-actions" style="justify-content:flex-start;margin-bottom:10px"><button class="btn small" type="button" data-lg="art">+ Artikel</button><button class="btn small" type="button" data-lg="loc">+ Platz</button><button class="btn small" type="button" data-lg="staff">+ Person</button></div>
-  <p class="note" style="margin:0 0 4px"><b>Artikel:</b> ${LG.articles.map(a => `${esc(a.sku)} · ${esc(a.name)} (${esc(a.unit)} zu ${a.per_unit} ${esc(a.base_unit)}${a.track_batch ? ", Charge und MHD" : ""})`).join("; ")}</p>
+  <div class="row-actions" style="justify-content:flex-start;margin-bottom:10px"><button class="btn small" type="button" data-lg="art">+ Artikel</button><button class="btn small" type="button" data-lg="loc">+ Platz</button><button class="btn small" type="button" data-lg="staff">+ Person</button><button class="btn small" type="button" data-lg="vat">Steuersatz ändern</button></div>
+  <p class="note" style="margin:0 0 4px"><b>Artikel:</b> ${LG.articles.map(a => `${esc(a.sku)} · ${esc(a.name)} (${esc(a.unit)} zu ${a.per_unit} ${esc(a.base_unit)}${a.track_batch ? ", Charge und MHD" : ""}, USt. ${+(a.vat_rate ?? S.company.vat_rate)} %)`).join("; ")}</p>
   <p class="note" style="margin:0 0 4px"><b>Plätze:</b> ${LG.locations.map(l => `${esc(l.code)} ${esc(l.name)}${l.kind === "versand" ? " (Versand)" : ""}`).join("; ") || "–"}</p>
   <p class="note" style="margin:0"><b>Lager-Team:</b> ${LG.staff.map(s => `${esc(s.name)}${s.role ? " · " + esc(s.role) : ""}`).join("; ") || "–"}</p></div>`;
 }
@@ -551,21 +643,21 @@ function lgMasterCard() {
 const isMuster = () => S.company.wh_style === "muster";
 const staffOpts = role => LG.staff.map(s => `<option value="${s.id}" ${role && (s.role || "").toLowerCase().includes(role) ? "selected" : ""}>${esc(s.name)}${s.role ? " · " + esc(s.role) : ""}</option>`).join("");
 const locOpts = (kind, selId) => LG.locations.filter(l => !kind || l.kind === kind).map(l => `<option value="${l.id}" ${l.id === selId ? "selected" : ""}>${esc(l.code)} · ${esc(l.name)}</option>`).join("");
-function lgDialog(title, sub, fields, save, cta) {
+function lgDialog(title, sub, fields, save, cta, wide) {
   modal(`<header><div><h2>${title}</h2><div class="muted" style="font-size:12.5px">${sub}</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
-  <div class="body"><p class="err" id="lg-err" hidden></p><div class="fgrid">${fields}</div></div>
-  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="lg-save">${cta}</button></footer>`);
+  <div class="body"><p class="err" id="lg-err" role="alert" hidden></p><div class="fgrid">${fields}</div></div>
+  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="lg-save">${cta}</button></footer>`, wide);
   const v = id => { const e = $("#" + id); return e ? (e.type === "checkbox" ? e.checked : e.value) : undefined; };
   $("#lg-save").addEventListener("click", async ev => {
     ev.target.disabled = true;
     try { const r = await save(v); closeModal(); toast(r.message || "Gespeichert."); await refresh(); }
-    catch (e) { showErr("#lg-err", e.message); ev.target.disabled = false; }
+    catch (e) { showErr("#lg-err", e.message); $("#lg-err")?.scrollIntoView({ block: "nearest" }); ev.target.disabled = false; }
   });
 }
 function lgNeedStaff() { if (!LG.staff.length) { toast("Lege zuerst unter Stammdaten eine Person im Lager-Team an."); return true; } return false; }
 function lgReceiveDialog(po) {
   if (lgNeedStaff()) return;
-  const a = lgArt(po.article_id), m = isMuster();
+  const a = lgArt(po.article_id), m = isMuster() && a.sku === "DEMO-OL-01"; // Vorbelegung nur für den Oliven-Ablauf
   lgDialog(`Wareneingang zu ${esc(po.no)}`, `${esc(po.supplier)} · bestellt ${po.qty_units} ${esc(a.unit)} ${esc(a.sku)}${a.per_unit > 1 ? ` zu je ${a.per_unit} ${esc(a.base_unit)}` : ""}`,
     `<label class="fld">Angenommen von<select id="w-staff">${staffOpts("eingang")}</select></label>
      <label class="fld">Beleg des Lieferanten<input id="w-doc" value="${m ? "DEMO-EL-01" : ""}" autocomplete="off"></label>
@@ -576,22 +668,39 @@ function lgReceiveDialog(po) {
     v => api("POST", `/api/lager/purchase-orders/${po.id}/receive`, { staff_id: v("w-staff"), supplier_doc: v("w-doc"), qty_units: +v("w-qty"), location_id: v("w-loc"), batch: v("w-batch"), best_before: v("w-bb"), note: v("w-note") }),
     "Eingang buchen");
 }
+// Vorschau der Zuteilung wie auf dem Server: kürzestes MHD zuerst, nur ganze Einheiten
+function lgPlan(o, locId) {
+  const used = new Map();
+  return wareOf(o).map(l => {
+    const a = lgArt(l.article_id), take = []; let rest = (+l.qty) * a.per_unit;
+    for (const b of lgLots(a.id, locId)) {
+      const k = [a.id, b.location_id, b.batch, b.best_before].join("|"), free = b.free_base - (used.get(k) || 0);
+      const n = Math.min(rest, Math.floor(free / a.per_unit) * a.per_unit);
+      if (n > 0) { take.push({ article_id: a.id, from_loc: b.location_id, batch: b.batch, best_before: b.best_before, qty_base: n }); used.set(k, (used.get(k) || 0) + n); rest -= n; }
+      if (!rest) break;
+    }
+    return { a, l, take, rest };
+  });
+}
 function lgAllocDialog(o) {
-  const a = lgArt(o.article_id), need = (+o.qty) * a.per_unit;
-  const best = LG.locations.filter(l => l.kind === "lager").sort((x, y) => lgStock(a.id, y.id) - lgStock(a.id, x.id))[0];
-  lgDialog(`Ware für ${esc(o.no)} zuteilen`, `${esc(lgQty(a, need))} für ${esc(custName(o.customer_id))}`,
-    `<label class="fld">Entnehmen von<select id="al-from">${locOpts("lager", best?.id)}</select></label>
+  lgDialog(`Ware für ${esc(o.no)} zuteilen`, esc(custName(o.customer_id)),
+    `<label class="fld">Entnehmen von<select id="al-from"><option value="">Alle Lagerplätze, kürzestes MHD zuerst</option>${locOpts("lager")}</select></label>
      <label class="fld">Bereitstellen auf<select id="al-to">${locOpts("versand")}</select></label>
-     <p class="note full" style="margin:0">Der Platz wird hier bewusst gewählt. Auf ${esc(best?.code || "–")} liegen ${esc(lgQty(a, best ? lgStock(a.id, best.id) : 0))}.</p>`,
-    v => api("POST", `/api/lager/orders/${o.id}/allocate`, { from_loc: v("al-from"), to_loc: v("al-to") }), "Zuteilen und reservieren");
+     <div class="full" id="al-plan" aria-live="polite"></div>`,
+    v => api("POST", `/api/lager/orders/${o.id}/allocate`, { from_loc: v("al-from") || undefined, to_loc: v("al-to") }), "Zuteilen und reservieren");
+  const draw = () => {
+    $("#al-plan").innerHTML = lgPlan(o, $("#al-from").value).map(x => `<div class="plan"><b>${esc(x.a.sku)} · ${esc(x.a.name)}</b><span class="muted">gebraucht: ${esc(units(x.a.unit, x.l.qty))}</span>${lgLineList(x.take)}${x.rest ? `<p class="err" style="margin:0">Es fehlen ${esc(lgQty(x.a, x.rest))}.</p>` : ""}</div>`).join("");
+  };
+  $("#al-from").addEventListener("change", draw); draw();
 }
 function lgPickDialog(p) {
   if (lgNeedStaff()) return;
-  const a = lgArt(p.article_id);
-  lgDialog(`Entnahme ${esc(p.no)} bestätigen`, `${esc(lgQty(a, p.qty_base))} von ${esc(lgLoc(p.from_loc).code)} nach ${esc(lgLoc(p.to_loc).code)}`,
-    `<label class="fld">Entnommen und gepackt von<select id="pk-staff">${staffOpts("kommission")}</select></label>
-     <label class="fld">Entnommene Menge (${esc(a.unit)})<input id="pk-qty" type="number" min="1" step="1" value=""></label>
-     <p class="note full" style="margin:0">Zur Kontrolle die gezählte Menge eintippen. Artikel ${esc(a.sku)}${p.batch ? `, Charge ${esc(p.batch)}` : ""}.</p>`,
+  const lines = lgPickLines(p);
+  lgDialog(`Entnahme ${esc(p.no)} bestätigen`, `Bereitstellen auf ${esc(lgLoc(p.to_loc).code)}`,
+    `<div class="full plan"><b>Diese Ware entnehmen</b>${lgLineList(lines)}</div>
+     <label class="fld">Entnommen und gepackt von<select id="pk-staff">${staffOpts("kommission")}</select></label>
+     <label class="fld">Entnommene Versandstücke gesamt<input id="pk-qty" type="number" min="1" step="1" inputmode="numeric" value=""></label>
+     <p class="note full" style="margin:0">Zur Kontrolle die gezählte Gesamtmenge eintippen.</p>`,
     v => api("POST", `/api/lager/picks/${p.id}/confirm`, { staff_id: v("pk-staff"), qty_units: +v("pk-qty") }), "Gepackt und bereitgestellt");
 }
 function lgDnDialog(p) {
@@ -612,17 +721,52 @@ function lgHandDialog(dn) {
     v => api("POST", `/api/lager/delivery-notes/${dn.id}/handover`, { staff_id: v("ho-staff"), driver: v("ho-driver"), carrier: v("ho-carrier"), tour: v("ho-tour"), packages: +v("ho-pk") }), "Übergabe buchen");
 }
 function lgDelDialog(dn) {
+  const lines = lgPickLines(LG.picks.find(p => p.id === dn.pick_id));
+  const val = (id, k) => { const v = $(`[data-dl="${id}"][data-k="${k}"]`).value; return v === "" ? 0 : +v; };
+  const row = l => ({ pick_line_id: l.id, damaged: val(l.id, "damaged"), missing: val(l.id, "missing") });
   lgDialog(`Zustellung ${esc(dn.no)} bestätigen`, "Nur mit Empfangsbestätigung des Kunden",
-    `<label class="fld full">Angenommen von (Name beim Kunden)<input id="dl-rb" autocomplete="off"></label>`,
-    v => api("POST", `/api/lager/delivery-notes/${dn.id}/delivered`, { received_by: v("dl-rb") }), "Zustellung bestätigen");
+    `<label class="fld full">Angenommen von (Name beim Kunden)<input id="dl-rb" autocomplete="off"></label>
+     ${lines.map(l => { const a = lgArt(l.article_id); return `<fieldset class="full dline"><legend>${esc(a.sku)} · ${esc(a.name)}</legend><span class="muted">Geliefert: ${esc(units(a.unit, l.qty_units))}${lgLot(l)}</span>
+       <div class="three"><label class="fld">Bruch<input type="number" min="0" max="${l.qty_units}" step="1" inputmode="numeric" value="0" data-dl="${l.id}" data-k="damaged"></label>
+       <label class="fld">Fehlt<input type="number" min="0" max="${l.qty_units}" step="1" inputmode="numeric" value="0" data-dl="${l.id}" data-k="missing"></label>
+       <div class="fld">Angenommen<output data-ok="${l.id}">${l.qty_units}</output></div></div></fieldset>`; }).join("")}
+     <label class="fld full">Bemerkung (z. B. Karton nass)<input id="dl-note" autocomplete="off" maxlength="500"></label>
+     <p class="note full" style="margin:0" id="dl-sum" aria-live="polite"></p>`,
+    v => {
+      const rows = lines.map(row);
+      const wrong = rows.find((r, i) => ![r.damaged, r.missing].every(n => Number.isInteger(n) && n >= 0) || r.damaged + r.missing > lines[i].qty_units);
+      if (wrong) throw new Error(`${lgArt(lines[rows.indexOf(wrong)].article_id).sku}: Bruch und Fehlmenge müssen ganze Zahlen sein und dürfen zusammen nicht größer sein als die gelieferte Menge.`);
+      return api("POST", `/api/lager/delivery-notes/${dn.id}/delivered`, { received_by: v("dl-rb"), lines: rows, note: v("dl-note") });
+    }, "Zustellung bestätigen");
+  const upd = () => {
+    const bad = lines.map(row).reduce((x, r, i) => { const n = r.damaged + r.missing; $(`[data-ok="${lines[i].id}"]`).textContent = Math.max(0, lines[i].qty_units - n); return x + n; }, 0);
+    $("#dl-sum").textContent = bad ? `${bad} ${bad === 1 ? "Packstück weicht" : "Packstücke weichen"} ab. Das Büro muss die Abweichung klären, erst danach entsteht die Rechnung.` : "Alles vollständig angenommen.";
+  };
+  document.querySelectorAll("#modalRoot [data-dl]").forEach(i => i.addEventListener("input", upd)); upd();
+}
+function lgClearDialog(dn) {
+  const bad = lgPickLines(LG.picks.find(p => p.id === dn.pick_id)).filter(lgBad);
+  lgDialog(`Abweichung zu ${esc(dn.no)} klären`, "Danach kann der Auftrag erledigt und berechnet werden",
+    `<div class="full plan"><b>Gemeldet bei der Zustellung</b><ul class="lots">${bad.map(l => { const a = lgArt(l.article_id); return `<li><b>${esc(a.sku)}</b>${lgLot(l)}: ${l.damaged_units} Bruch, ${l.missing_units} fehlt, angenommen ${l.qty_units - lgBad(l)} von ${esc(units(a.unit, l.qty_units))}</li>`; }).join("")}</ul>${dn.deviation_note ? `<span class="muted">${esc(dn.deviation_note)}</span>` : ""}</div>
+     <label class="fld full">Wie wurde es geklärt?<textarea id="cl-note" rows="3" maxlength="500" placeholder="z. B. mit dem Kunden telefoniert, Bruch bestätigt"></textarea></label>
+     <p class="note full" style="margin:0">Berechnet werden nur die angenommenen Mengen.</p>`,
+    v => { if (!v("cl-note").trim()) throw new Error("Bitte kurz eintragen, wie die Abweichung geklärt wurde."); return api("POST", `/api/lager/delivery-notes/${dn.id}/clear`, { note: v("cl-note") }); }, "Als geklärt speichern");
 }
 function lgMasterDialog(kind) {
   if (kind === "art") return lgDialog("Artikel anlegen", "Erscheint auch in der Preisliste für Angebote",
     `<label class="fld">Artikelnummer<input id="ar-sku" autocomplete="off"></label><label class="fld">Bezeichnung<input id="ar-name" autocomplete="off"></label>
      <label class="fld">Verpackungseinheit<input id="ar-unit" value="Karton"></label><label class="fld">Inhalt je Einheit<input id="ar-per" type="number" min="1" step="1" value="1"></label>
      <label class="fld">Inhalt heißt<input id="ar-base" value="Stück"></label><label class="fld">Preis je Einheit netto (€)<input id="ar-price" type="number" min="0" step="0.01" value="0"></label>
+     <label class="fld">Umsatzsteuer<select id="ar-vat"><option value="">Satz der Firma (${esc(+S.company.vat_rate)} %)</option><option value="7">7 % (Lebensmittel)</option><option value="19">19 %</option><option value="0">0 %</option></select></label>
      <label class="fld full" style="flex-direction:row;gap:8px;align-items:center"><input id="ar-batch" type="checkbox"> Charge und Mindesthaltbarkeit erfassen</label>`,
-    v => api("POST", "/api/lager/articles", { sku: v("ar-sku"), name: v("ar-name"), unit: v("ar-unit"), per_unit: +v("ar-per"), base_unit: v("ar-base"), price: +v("ar-price"), track_batch: v("ar-batch") }), "Anlegen");
+    v => api("POST", "/api/lager/articles", { sku: v("ar-sku"), name: v("ar-name"), unit: v("ar-unit"), per_unit: +v("ar-per"), base_unit: v("ar-base"), price: +v("ar-price"), track_batch: v("ar-batch"), vat_rate: v("ar-vat") === "" ? null : +v("ar-vat") }), "Anlegen");
+  if (kind === "vat") {
+    if (!LG.articles.length) return toast("Lege zuerst einen Artikel an.");
+    return lgDialog("Steuersatz eines Artikels", "Gilt für neue Angebote und Aufträge. Bestehende Belege behalten ihren Satz.",
+      `<label class="fld full">Artikel<select id="vt-art">${LG.articles.map(a => `<option value="${a.id}">${esc(a.sku)} · ${esc(a.name)} (jetzt ${+(a.vat_rate ?? S.company.vat_rate)} %)</option>`).join("")}</select></label>
+       <label class="fld">Umsatzsteuer<select id="vt-rate"><option value="7">7 % (Lebensmittel)</option><option value="19">19 %</option><option value="0">0 %</option><option value="">Satz der Firma (${esc(+S.company.vat_rate)} %)</option></select></label>`,
+      v => api("POST", `/api/lager/articles/${v("vt-art")}`, { vat_rate: v("vt-rate") === "" ? null : +v("vt-rate") }), "Speichern");
+  }
   if (kind === "loc") return lgDialog("Lagerplatz anlegen", "Zum Beispiel A-03 für Halle A, Regal 03",
     `<label class="fld">Kürzel<input id="lo-code" autocomplete="off"></label><label class="fld">Beschreibung<input id="lo-name" autocomplete="off"></label>
      <label class="fld">Art<select id="lo-kind"><option value="lager">Lagerplatz</option><option value="versand">Bereitstellung Versand</option></select></label>`,
@@ -642,17 +786,18 @@ function lgMasterDialog(kind) {
 function musterDialog() {
   modal(`<header><div><h2>Musterlauf Oliven anlegen</h2><div class="muted" style="font-size:12.5px">Für die Vorführung, alle Daten sind erfunden</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
   <div class="body"><p class="err" id="mu-err" hidden></p>
-  <p style="margin:0 0 10px">Angelegt wird die Musterfirma „Musterhandel West · Demo“ mit Artikel DEMO-OL-01, den Plätzen A-03 und V-01, dem Lager-Team, der Einkaufsbestellung DEMO-BE-1001 über 10 Kartons und dem Kundenauftrag über 4 Kartons für „Musterladen West · Demo“. Der Bestand startet bei null.</p>
+  <p style="margin:0 0 10px">Angelegt wird die Musterfirma „Musterhandel West · Demo“ mit Artikel DEMO-OL-01, den Plätzen A-03 und V-01, dem Lager-Team, der Einkaufsbestellung DEMO-BE-1001 über 10 Kartons und dem Kundenauftrag über 4 Kartons für „Musterladen West · Demo“. Der Bestand für diesen Auftrag startet bei null.</p>
   <p style="margin:0 0 10px">Dazu kommt ein Zugang für die Geschäftsführung mit der Rolle Mitarbeiter. Gibt es schon eine Musterfirma, wird sie samt Gast-Zugang ersetzt. Echte Firmen bleiben unberührt.</p>
+  <label class="check"><input type="checkbox" id="mu-two" checked> <span>Zweiten Auftrag mit drei Artikeln anlegen („Musterladen Mitte · Demo“: Oliven, Ajvar, Bulgur). Der Ajvar liegt in zwei Chargen im Lager, zugeteilt wird zuerst das kürzere Mindesthaltbarkeitsdatum.</span></label>
   <label class="fld">E-Mail für den Gast-Zugang<input id="mu-email" value="geschaeftsfuehrung@musterhandel.demo" autocomplete="off"></label></div>
   <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="mu-save">Musterlauf anlegen</button></footer>`);
   $("#mu-save").addEventListener("click", async ev => {
     ev.target.disabled = true;
     try {
-      const r = await api("POST", "/api/admin/musterlauf", { guestEmail: $("#mu-email").value.trim() });
+      const r = await api("POST", "/api/admin/musterlauf", { guestEmail: $("#mu-email").value.trim(), zweiter: $("#mu-two").checked });
       await refreshMe(); if (S) await loadAdmin(); else MUSTER_PENDING = r.companyId;
       if (r.tempPassword) credentialsModal("Musterlauf ist angelegt", r.guestEmail, r.tempPassword,
-        `<p class="note">Kundenauftrag <b>${esc(r.orderNo)}</b> wartet im Bereich „Lager &amp; Versand“. Melde dich vor dem Termin einmal mit diesem Zugang an und wähle ein eigenes Passwort. Danach ist er vorführbereit.</p>`);
+        `<p class="note">Kundenauftrag <b>${esc(r.orderNo)}</b>${r.secondOrderNo ? ` und <b>${esc(r.secondOrderNo)}</b> warten` : " wartet"} im Bereich „Lager &amp; Versand“. Melde dich vor dem Termin einmal mit diesem Zugang an und wähle ein eigenes Passwort. Danach ist er vorführbereit.</p>`);
       else { closeModal(); toast(`Musterlauf angelegt. ${r.guestEmail} hatte schon einen Zugang und sieht die Musterfirma jetzt.`); }
     } catch (e) { showErr("#mu-err", e.message); ev.target.disabled = false; }
   });
@@ -698,7 +843,7 @@ function offerForm(cid) {
   <div class="body"><p class="err" id="of-err" hidden></p><div class="fgrid">
    <label class="fld full">Kunde<select id="of-c">${list.map(c => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)} (${esc(c.no)})</option>`).join("")}</select></label>
    <label class="fld full">Leistung<input id="of-s" list="of-list" value="${esc(svc[0]?.name || "")}" autocomplete="off"><datalist id="of-list">${svc.map(s => `<option value="${esc(s.name)}">`).join("")}</datalist></label>
-   <label class="fld">Menge<input id="of-q" type="number" min="0.01" step="any" value="1"></label>
+   <label class="fld">Menge<input id="of-q" type="number" min="0.01" step="any" inputmode="decimal" value="1"></label>
    <label class="fld">Einzelpreis netto (€)<input id="of-p" type="number" min="0" step="0.01" value="${svc[0]?.price ?? 0}"></label>
   </div><p class="note" id="of-sum"></p></div>
   <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="of-save">Angebot erstellen</button></footer>`);
@@ -715,6 +860,97 @@ function offerForm(cid) {
     } catch (e) { showErr("#of-err", e.message); ev.target.disabled = false; }
   });
 }
+/* Auftrag direkt anlegen, mit mehreren Positionen */
+async function orderForm(cid) {
+  const list = S.customers.filter(c => !c.anonymized);
+  if (!list.length) { toast("Lege zuerst einen Kunden an."); return; }
+  if (!LG) try { LG = await api("GET", "/api/lager"); } catch (e) { return toast(e.message); }
+  const svcOf = a => S.services.find(s => s.name === a.sku || s.name.startsWith(a.sku + " "));
+  const other = S.services.filter(s => !LG.articles.some(a => svcOf(a) === s));
+  if (!LG.articles.length && !other.length) { toast("Lege zuerst einen Artikel oder eine Leistung an."); return; }
+  const opts = `<option value="">Bitte wählen</option>${LG.articles.length ? `<optgroup label="Artikel">${LG.articles.map(a => `<option value="a:${a.id}">${esc(a.sku)} · ${esc(a.name)}</option>`).join("")}</optgroup>` : ""}${other.length ? `<optgroup label="Leistungen">${other.map(s => `<option value="s:${s.id}">${esc(s.name)}</option>`).join("")}</optgroup>` : ""}`;
+  const row = () => `<div class="oline" role="group" aria-label="Position"><label class="fld">Artikel oder Leistung<select data-o="item">${opts}</select></label><label class="fld"><span data-o="unit">Menge</span><input data-o="qty" type="number" min="1" step="1" inputmode="numeric" value="1"></label><label class="fld">Einzelpreis netto (€)<input data-o="price" type="number" min="0" step="0.01" inputmode="decimal"></label><button class="btn small" type="button" data-o="del" aria-label="Position entfernen">Entfernen</button></div>`;
+  modal(`<header><div><h2>Auftrag anlegen</h2><div class="muted" style="font-size:12.5px">Ohne Angebot, direkt in Arbeit</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="or-err" role="alert" hidden></p><div class="fgrid">
+   <label class="fld full">Kunde<select id="or-c">${list.map(c => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)} (${esc(c.no)})</option>`).join("")}</select></label>
+   <label class="fld">Bestellnummer des Kunden<input id="or-ref" autocomplete="off" maxlength="80"></label>
+   <label class="fld">Lieferhinweis<input id="or-hint" autocomplete="off" maxlength="300"></label></div>
+   <div id="or-lines">${row()}</div><button class="btn small" type="button" id="or-add">+ Position</button><p class="note" id="or-sum" aria-live="polite"></p></div>
+  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="or-save">Auftrag anlegen</button></footer>`, true);
+  const key = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join(""); // einmal je Formular
+  const box = $("#or-lines"), f = (r, k) => r.querySelector(`[data-o="${k}"]`);
+  const pickOf = r => { const [t, id] = f(r, "item").value.split(":"); return t === "a" ? { a: lgArt(id), s: svcOf(lgArt(id)) } : t === "s" ? { s: S.services.find(x => x.id === id) } : null; };
+  const upd = () => { const net = [...box.children].reduce((x, r) => x + (+f(r, "qty").value || 0) * (+f(r, "price").value || 0), 0); $("#or-sum").textContent = `Summe netto ${eur2(net)}`; };
+  box.addEventListener("change", e => {
+    if (e.target.dataset.o !== "item") return;
+    const r = e.target.closest(".oline"), x = pickOf(r);
+    f(r, "price").value = x?.s ? (+x.s.price).toFixed(2) : ""; f(r, "unit").textContent = x ? `Menge (${x.a?.unit || x.s.unit})` : "Menge";
+    f(r, "qty").step = x && !x.a ? "any" : "1"; upd();
+  });
+  box.addEventListener("input", upd);
+  box.addEventListener("click", e => { if (e.target.dataset.o !== "del") return; if (box.children.length > 1) e.target.closest(".oline").remove(); else toast("Ein Auftrag braucht mindestens eine Position."); upd(); });
+  $("#or-add").addEventListener("click", () => { box.insertAdjacentHTML("beforeend", row()); f(box.lastElementChild, "item").focus(); });
+  $("#or-save").addEventListener("click", async ev => {
+    const lines = [];
+    for (const [i, r] of [...box.children].entries()) {
+      const x = pickOf(r), qty = +f(r, "qty").value, price = f(r, "price").value;
+      if (!x) return showErr("#or-err", `Position ${i + 1}: bitte einen Artikel oder eine Leistung wählen.`);
+      if (!(qty > 0) || (x.a && !Number.isInteger(qty))) return showErr("#or-err", `Position ${i + 1}: bitte eine gültige Menge eingeben.`);
+      lines.push({ ...(x.a ? { article_id: x.a.id, unit: x.a.unit } : { service: x.s.name, unit: x.s.unit }), qty, ...(price === "" ? {} : { price: +price }) });
+    }
+    ev.target.disabled = true;
+    try {
+      const r = await api("POST", "/api/orders", { customerId: $("#or-c").value, ref: $("#or-ref").value, ship_hint: $("#or-hint").value, lines, request_key: key });
+      closeModal(); toast(r.message || `Auftrag ${r.no} ist angelegt.`); await refresh();
+    } catch (e) { showErr("#or-err", e.message); ev.target.disabled = false; }
+  });
+  upd();
+}
+/* Aufträge aus dem Warenwirtschaftsprogramm einlesen: erst prüfen, dann übernehmen */
+function importForm() {
+  modal(`<header><div><h2>Aufträge einlesen</h2><div class="muted" style="font-size:12.5px">CSV-Datei aus dem Warenwirtschaftsprogramm. Erst prüfen, dann übernehmen.</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="im-err" role="alert" hidden></p>
+   <label class="fld">CSV-Datei wählen<input id="im-file" type="file" accept=".csv,.txt,text/csv,text/plain"></label>
+   <label class="fld">oder hier einfügen<textarea id="im-csv" rows="6" spellcheck="false" class="mono" placeholder="bestellnummer;kunde;artikel;menge;preis"></textarea></label>
+   <p class="note" style="margin:0 0 10px">Spalten: bestellnummer, kunde (Kundennummer oder genauer Name), artikel, menge, preis (darf fehlen). Zeilen mit gleicher Bestellnummer und gleichem Kunden werden ein Auftrag. <button class="linkbtn" type="button" id="im-sample">Beispiel-CSV herunterladen</button></p>
+   <div id="im-out" aria-live="polite"></div></div>
+  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn" type="button" id="im-check">Prüfen</button><button class="btn primary" type="button" id="im-save" disabled>Übernehmen</button></footer>`, true);
+  const out = $("#im-out"), save = $("#im-save"), ta = $("#im-csv"), err = $("#im-err");
+  const reset = () => { save.disabled = true; save.textContent = "Übernehmen"; out.innerHTML = ""; err.hidden = true; };
+  ta.addEventListener("input", reset);
+  const check = async () => {
+    reset();
+    if (!ta.value.trim()) return showErr("#im-err", "Bitte eine Datei wählen oder den Inhalt einfügen.");
+    const csv = ta.value;
+    try {
+      const r = await api("POST", "/api/orders/import", { csv, dryRun: true });
+      if (ta.value !== csv || !out.isConnected) return;
+      const n = a => r.orders.filter(o => o.action === a).length, pill = { neu: ["neu", "green"], "schon da": ["schon da", ""], fehler: ["Fehler", "crit"] };
+      out.innerHTML = `<p style="margin:0 0 6px"><b>${n("neu")} neu</b>, ${n("schon da")} schon da, ${n("fehler")} mit Fehler. Noch ist nichts gespeichert.</p><ul class="imp">${r.orders.map(o => `<li><div class="h"><span class="pill ${(pill[o.action] || [])[1] || ""}">${esc((pill[o.action] || [o.action])[0])}</span><b>${esc(o.ref || "ohne Bestellnummer")}</b><span>${esc(o.customer)} · ${o.lines} ${o.lines === 1 ? "Position" : "Positionen"}${o.order_no ? ` · ${esc(o.order_no)}` : ""}</span></div>${(o.errors || []).map(e => `<p class="err" style="margin:2px 0 0">${esc(e)}</p>`).join("")}</li>`).join("")}</ul>`;
+      save.disabled = !n("neu"); save.textContent = n("neu") ? `${n("neu")} ${n("neu") === 1 ? "Auftrag" : "Aufträge"} übernehmen` : "Nichts zu übernehmen";
+    } catch (e) { showErr("#im-err", e.message); }
+  };
+  $("#im-check").addEventListener("click", check);
+  $("#im-file").addEventListener("change", async e => {
+    const file = e.target.files[0]; if (!file) return;
+    const buf = await file.arrayBuffer();
+    // Excel speichert oft nicht in UTF-8, dann als Windows-Zeichensatz lesen
+    try { ta.value = new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch (_) { ta.value = new TextDecoder("windows-1252").decode(buf); }
+    check();
+  });
+  $("#im-sample").addEventListener("click", async () => {
+    if (!LG) try { LG = await api("GET", "/api/lager"); } catch (e) { return toast(e.message); }
+    const c = S.customers.find(x => !x.anonymized)?.no || "KD-1001", arts = LG.articles.slice(0, 3).map(a => a.sku);
+    const text = "\ufeff" + ["bestellnummer;kunde;artikel;menge;preis", ...(arts.length ? arts : ["ARTIKEL-1", "ARTIKEL-2"]).map((x, i) => `B-1001;${c};${x};${i + 2};`)].join("\r\n");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" })); a.download = "Beispiel-Auftraege.csv"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try { const r = await api("POST", "/api/orders/import", { csv: ta.value, dryRun: false }); const bad = r.orders.filter(o => o.action === "fehler").length; closeModal(); toast(`${r.created} ${r.created === 1 ? "Auftrag" : "Aufträge"} übernommen.${bad ? ` ${bad} mit Fehler wurden nicht angelegt.` : ""}`); await refresh(); }
+    catch (e) { showErr("#im-err", e.message); save.disabled = false; }
+  });
+}
 function showCustomer(c) {
   if (!c) return;
   const ds = S.documents.filter(b => b.customer_id === c.id);
@@ -724,9 +960,10 @@ function showCustomer(c) {
    ${c.anonymized ? `<p class="note">Die Kontaktdaten wurden auf Wunsch gelöscht (Art. 17 DSGVO). Name und Belege bleiben wegen der Aufbewahrungspflicht.</p>` : ""}
    <h2 style="font-size:14px;margin:18px 0 6px">Belege</h2>
    ${ds.length ? `<div class="tbl-wrap" style="margin:0"><table><tbody>${ds.map(b => `<tr><td class="num">${esc(b.no)}</td><td class="muted">${esc(b.service)}</td><td class="r num">${eur2(b.gross)}</td><td>${docPill(b)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Noch keine Belege.</div>`}
-  </div><footer>${!c.anonymized ? `<button class="btn" type="button" id="cd-edit">Bearbeiten</button><button class="btn" type="button" id="cd-offer">+ Angebot</button>` : ""}<button class="btn primary" type="button" data-close>Fertig</button></footer>`);
+  </div><footer>${!c.anonymized ? `<button class="btn" type="button" id="cd-edit">Bearbeiten</button><button class="btn" type="button" id="cd-offer">+ Angebot</button><button class="btn" type="button" id="cd-order">+ Auftrag</button>` : ""}<button class="btn primary" type="button" data-close>Fertig</button></footer>`);
   $("#cd-edit")?.addEventListener("click", () => customerForm(c));
   $("#cd-offer")?.addEventListener("click", () => offerForm(c.id));
+  $("#cd-order")?.addEventListener("click", () => orderForm(c.id));
 }
 
 /* ---------- Einrichtungs-Assistent ---------- */
@@ -825,7 +1062,7 @@ function render() {
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
   window.scrollTo(0, sy);
 }
-function route() { const h = location.hash.slice(1); cur = h || "cockpit"; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (cur === "lager") LG = null; render(); }
+function route() { const h = location.hash.slice(1); cur = h || "cockpit"; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (cur === "lager" || cur === "belege") LG = null; render(); }
 window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
 
 /* ---------- Laden ---------- */
@@ -833,7 +1070,7 @@ async function refreshMe() { ME = await api("GET", "/api/me"); }
 async function refresh(silent) {
   try {
     S = await api("GET", "/api/state");
-    if (cur === "lager") LG = await api("GET", "/api/lager");
+    if (cur === "lager" || (cur === "belege" && LG)) await fetchLager();
     render();
   } catch (e) {
     if (e.data?.noCompany) { S = null; noCompany(); return; }
@@ -918,13 +1155,17 @@ async function start() {
 }
 
 /* ---------- Kleinteile ---------- */
-function modal(html) {
-  $("#modalRoot").innerHTML = `<div class="modal-bg" data-bg><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+let modalFrom = null; // Element, das den Dialog geöffnet hat
+function modal(html, wide) {
+  if (!modalOpen()) modalFrom = document.activeElement;
+  $("#toastRoot").innerHTML = ""; // alte Meldung soll keine Knöpfe verdecken
+  $("#modalRoot").innerHTML = `<div class="modal-bg" data-bg><div class="modal${wide ? " wide" : ""}" role="dialog" aria-modal="true">${html}</div></div>`;
   $("#modalRoot [data-bg]").addEventListener("click", e => { if (e.target.hasAttribute("data-bg")) closeModal(); });
   $("#modalRoot").querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", closeModal));
-  const f = $("#modalRoot .modal input:not([type=checkbox]), #modalRoot .modal button"); f && f.focus();
+  const h = $("#modalRoot h2"); if (h) { h.id = "modalTitle"; $("#modalRoot .modal").setAttribute("aria-labelledby", "modalTitle"); }
+  const f = $("#modalRoot .body input:not([type=checkbox]), #modalRoot .body select") || $("#modalRoot .modal button"); f && f.focus();
 }
-function closeModal() { $("#modalRoot").innerHTML = ""; if (MUSTER_PENDING) { const id = MUSTER_PENDING; MUSTER_PENDING = null; switchCompany(id).then(() => { location.hash = "#lager"; }); } }
+function closeModal() { $("#modalRoot").innerHTML = ""; if (modalFrom?.isConnected) modalFrom.focus({ preventScroll: true }); modalFrom = null; if (MUSTER_PENDING) { const id = MUSTER_PENDING; MUSTER_PENDING = null; switchCompany(id).then(() => { location.hash = "#lager"; }); } }
 const modalOpen = () => !!$("#modalRoot").innerHTML;
 function toast(msg) { const r = $("#toastRoot"); r.innerHTML = `<div class="toast" role="status">${esc(msg)}</div>`; clearTimeout(toast.t); toast.t = setTimeout(() => r.innerHTML = "", 4200); }
 function showErr(sel, msg) { const e = $(sel); if (e) { e.textContent = msg; e.hidden = false; } }
@@ -938,7 +1179,7 @@ document.addEventListener("click", async e => {
   const b = t.closest("[data-act]"); if (b) { b.disabled = true; act(b.dataset.act, b.dataset.id); return; }
   const st = t.closest("[data-stage]"); if (st) { filt.stage = st.dataset.stage; render(); return; }
   const dt = t.closest("[data-doc]"); if (dt) { filt.doc = dt.dataset.doc; render(); return; }
-  const nw = t.closest("[data-new]"); if (nw) { nw.dataset.new === "kunde" ? customerForm() : offerForm(); return; }
+  const nw = t.closest("[data-new]"); if (nw) { ({ kunde: customerForm, angebot: offerForm, auftrag: orderForm, import: importForm })[nw.dataset.new](); return; }
   const tr = t.closest("[data-cust]"); if (tr) { showCustomer(cust(tr.dataset.cust)); return; }
   const ml = t.closest("[data-mail]"); if (ml) { showMail(S.outbox.find(o => o.id === ml.dataset.mail)); return; }
   if (t.closest("[data-wizard]")) { openWizard(); return; }
@@ -957,10 +1198,13 @@ document.addEventListener("click", async e => {
   const lgx = t.closest("[data-lg]"); if (lgx) { lgMasterDialog(lgx.dataset.lg); return; }
   const lr = t.closest("[data-lgrec]"); if (lr) { lgReceiveDialog(LG.purchaseOrders.find(p => p.id === lr.dataset.lgrec)); return; }
   const la = t.closest("[data-lgalloc]"); if (la) { lgAllocDialog(S.documents.find(d => d.id === la.dataset.lgalloc)); return; }
+  const lre = t.closest("[data-lgre]"); if (lre) { lre.disabled = true; try { toast((await api("POST", `/api/lager/orders/${lre.dataset.lgre}/allocate`, {})).message); } catch (err) { toast(err.message); } await refresh(); return; }
   const lp = t.closest("[data-lgpick]"); if (lp) { lgPickDialog(LG.picks.find(p => p.id === lp.dataset.lgpick)); return; }
   const ld = t.closest("[data-lgdn]"); if (ld) { lgDnDialog(LG.picks.find(p => p.id === ld.dataset.lgdn)); return; }
   const lh = t.closest("[data-lgho]"); if (lh) { lgHandDialog(LG.deliveryNotes.find(d => d.id === lh.dataset.lgho)); return; }
   const lz = t.closest("[data-lgdel]"); if (lz) { lgDelDialog(LG.deliveryNotes.find(d => d.id === lz.dataset.lgdel)); return; }
+  const lc = t.closest("[data-lgclear]"); if (lc) { lgClearDialog(LG.deliveryNotes.find(d => d.id === lc.dataset.lgclear)); return; }
+  const rc = t.closest("[data-recall]"); if (rc) { recall(rc.dataset.recall); return; }
   const shp = t.closest("[data-ship]"); if (shp) { lgSel = shp.dataset.ship; lgQ = ""; location.hash = "#lager"; return; }
   if (t.id === "musterlauf") { musterDialog(); return; }
   const cp = t.closest("[data-copy]"); if (cp) { copyText($("#" + cp.dataset.copy).value); return; }
@@ -1014,15 +1258,21 @@ document.addEventListener("click", async e => {
 });
 async function switchCompany(id) {
   if (!id) return;
-  try { await api("POST", "/api/session/company", { companyId: id }); await refreshMe(); $("#root").innerHTML = ""; TEAM = null; ADMIN = null; LG = null; lgSel = null; await refresh(); location.hash = "#cockpit"; }
+  try { await api("POST", "/api/session/company", { companyId: id }); await refreshMe(); $("#root").innerHTML = ""; TEAM = null; ADMIN = null; LG = null; lgSel = null; RC = { q: "", data: null, err: "" }; await refresh(); location.hash = "#cockpit"; }
   catch (err) { toast(err.message); }
 }
 document.addEventListener("keydown", e => {
   const tr = e.target.closest && e.target.closest("[data-cust],[data-mail],[data-lgo]");
   if (tr && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); tr.click(); }
   if (e.key === "Escape") closeModal();
+  // Tab bleibt im offenen Dialog
+  if (e.key === "Tab" && modalOpen()) {
+    const f = [...document.querySelectorAll("#modalRoot a[href], #modalRoot button, #modalRoot input, #modalRoot select, #modalRoot textarea")].filter(x => !x.disabled && x.offsetParent), i = f.indexOf(document.activeElement);
+    if (f.length && (i < 0 || (e.shiftKey ? i === 0 : i === f.length - 1))) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+  }
 });
-document.addEventListener("input", e => { if (e.target.id === "q") { filt.q = e.target.value; render(); } if (e.target.id === "lq") { lgQ = e.target.value; lgSel = null; render(); } if (e.target.id === "dq") { filt.dq = e.target.value; render(); } });
+document.addEventListener("submit", e => { if (e.target.id === "rcForm") { e.preventDefault(); recall($("#rcq").value); } });
+document.addEventListener("input", e => { if (e.target.id === "rcq") RC.q = e.target.value; if (e.target.id === "q") { filt.q = e.target.value; render(); } if (e.target.id === "lq") { lgQ = e.target.value; lgSel = null; render(); } if (e.target.id === "dq") { filt.dq = e.target.value; render(); } });
 document.addEventListener("change", async e => {
   if (e.target.dataset.flow) {
     const id = +e.target.dataset.flow, on = e.target.checked;

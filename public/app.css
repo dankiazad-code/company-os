@@ -265,14 +265,46 @@ tr.sel td{background:var(--accent-soft)}
 .answer{margin:14px 0 6px;padding:12px 14px;border-radius:10px;background:var(--auto-soft);font-size:15px;line-height:1.45}
 .answer span{display:block;font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--auto);margin-bottom:2px}
 .stations{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px}
-.stations li{display:flex;gap:12px;align-items:center;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface)}
-.stations li .s{flex:0 0 26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12.5px;font-weight:600;background:var(--surface-2);color:var(--fg-3);border:1px solid var(--line)}
-.stations li.done .s{background:var(--auto);border-color:var(--auto);color:#fff}
-.stations li.cur{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
-.stations li.cur .s{background:var(--accent);border-color:var(--accent);color:#fff}
-.stations li:not(.done):not(.cur){opacity:.62}
+.stations>li{display:flex;gap:12px;align-items:center;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface)}
+.stations>li .s{flex:0 0 26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12.5px;font-weight:600;background:var(--surface-2);color:var(--fg-3);border:1px solid var(--line)}
+.stations>li.done .s{background:var(--auto);border-color:var(--auto);color:#fff}
+.stations>li.cur{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.stations>li.cur .s{background:var(--accent);border-color:var(--accent);color:#fff}
+.stations>li:not(.done):not(.cur){opacity:.62}
 .stations .grow{flex:1;min-width:0}
 .stations .grow>b{display:block;font-weight:600}
 .stations .who{display:block;font-size:12.5px;color:var(--fg-2)}
 .stations .d{font-size:13px;margin-top:2px}
-@media (max-width:720px){.stations li{flex-wrap:wrap}.stations .row-actions{width:100%;justify-content:flex-start}}
+@media (max-width:720px){.stations>li{flex-wrap:wrap}.stations .row-actions{width:100%;justify-content:flex-start}}
+/* Positionen, Chargen, Einlesen */
+.modal.wide{width:min(780px,100%)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.why{font-size:12.5px;color:var(--warn);align-self:center;white-space:nowrap}
+.lots{list-style:none;margin:2px 0 0;padding:0;display:grid;gap:2px;font-size:13px;font-variant-numeric:tabular-nums}
+.lots b{font-weight:600}
+.lots .bad{color:var(--crit)}
+.lots a{color:var(--accent)}
+.plan{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:10px;background:var(--surface-2);font-size:13px}
+.plan>b{display:block}
+.dline{border:1px solid var(--line);border-radius:10px;padding:8px 12px 0;margin:0 0 10px;min-width:0;font-size:13px}
+.dline legend{font-weight:600;padding:0 4px}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:6px}
+.three input{width:100%}
+.three output{font-size:17px;font-weight:600;color:var(--fg);padding:7px 0}
+.oline{display:grid;grid-template-columns:minmax(0,1fr) 120px 140px auto;gap:0 10px;align-items:end;border-top:1px solid var(--line);padding-top:10px}
+.oline .btn{margin-bottom:14px}
+.oline input,.oline select{width:100%;min-width:0}
+.fld .mono,.mono{font-family:var(--f-mono);font-size:12.5px}
+.imp{list-style:none;margin:0;padding:0;display:grid;gap:8px;max-height:300px;overflow:auto}
+.imp>li{border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px}
+.imp .h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sec{font-size:13.5px;font-weight:600;margin:14px 0 2px}
+@media (max-width:760px){.oline{grid-template-columns:1fr 1fr}.oline>:first-child{grid-column:1/-1}.oline .btn{grid-column:1/-1;justify-self:start}.tbl-wrap td,.tbl-wrap th{padding-left:12px;padding-right:12px}.tbl-wrap{margin:0 -20px}}
+a.btn{color:inherit;text-decoration:none}
+.tbl-wrap{position:relative}
+.c11 .tbl-wrap td,.c11 .tbl-wrap th{padding-left:12px;padding-right:12px}
+.c11 .tbl-wrap td:first-child,.c11 .tbl-wrap th:first-child{padding-left:20px}
+.fgrid>*{min-width:0}
+.fld select{width:100%;min-width:0}
+.what{min-width:210px}
+@media (min-width:761px){.docs td,.docs th{padding-left:12px;padding-right:12px}.docs td:first-child,.docs th:first-child{padding-left:20px}.docs td:last-child{padding-right:20px}}
