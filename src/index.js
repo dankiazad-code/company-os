@@ -4,6 +4,8 @@ const db = require('./db');
 const A = require('./auth');
 const ops = require('./ops');
 const { flushOutbox } = require('./mail');
+const push = require('./push');
+const mobil = require('./mobil');
 
 async function bootstrapAdmin() {
   const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -26,6 +28,7 @@ async function runAllTimedRules() {
     try { n += await db.tx(c => ops.runTimedRules(c, { company: co, user: null, label: 'Automatik' })); }
     catch (e) { console.error('[automatik]', co.id, e.message); }
   }
+  await mobil.cleanup(db);
   // Abgelaufene Sitzungen aufräumen
   await db.q('DELETE FROM sessions WHERE expires_at < now()');
   return n;
@@ -40,6 +43,7 @@ async function main() {
   const every = Number(process.env.RULES_INTERVAL_MIN || 10) * 60e3;
   setTimeout(() => runAllTimedRules().catch(e => console.error(e)), 5000);
   setInterval(() => runAllTimedRules().catch(e => console.error(e)), every);
+  setInterval(() => push.flush().catch(e => console.error('[push]', e.message)), 10e3);
   setInterval(() => flushOutbox().catch(e => console.error('[mail]', e.message)), 60e3);
 }
 

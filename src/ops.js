@@ -2,6 +2,7 @@
 // Fachlogik: Kunden, Belege, Automatisierungen. Alle Funktionen laufen in einer Transaktion (c).
 const { FLOWS } = require('./catalog');
 const { queueMail } = require('./mail');
+const push = require('./push');
 
 class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
 
@@ -137,6 +138,9 @@ async function eraseCustomer(c, ctx, id) {
   }
   await c.query(
     `UPDATE customers SET contact='', email='', phone='', note='', consent=false, consent_at=NULL, anonymized=true, updated_at=now() WHERE id=$1`, [id]);
+  // Unterschriften und Fotos zu Kunde und Lieferungen gehören nicht zu den aufbewahrungspflichtigen Belegen
+  await c.query('DELETE FROM signatures WHERE delivery_note_id IN (SELECT dn.id FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1)', [id]);
+  await c.query('DELETE FROM photos WHERE customer_id=$1 OR delivery_note_id IN (SELECT dn.id FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1)', [id]);
   await c.query(`UPDATE outbox SET to_addr='(entfernt)', body='(entfernt nach Art. 17 DSGVO)' WHERE customer_id=$1`, [id]);
   // Namen und Bemerkungen aus der Zustellung stehen auch in älteren Aktivitätstexten
   const dns = (await c.query('SELECT dn.id, dn.received_by, dn.deviation_note FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1', [id])).rows;
@@ -207,6 +211,7 @@ async function createDoc(c, ctx, type, cu, x) {
       `INSERT INTO document_lines(company_id, document_id, pos, article_id, service, unit, qty, price, amount, vat_rate) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
       [co.id, d.id, i + 1, l.article_id, l.service, l.unit, l.qty, l.price, l.amount, l.vat_rate])).rows[0]);
   }
+  if (type === 'Auftrag' && !ctx.silent) await push.notify(c, co.id, { title: 'Neuer Auftrag', body: d.no, url: `/app/#auftrag/${d.id}`, tag: 'auftrag', exceptUserId: ctx.user ? ctx.user.id : null });
   return d;
 }
 

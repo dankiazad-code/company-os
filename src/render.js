@@ -139,13 +139,16 @@ async function renderWarehouseDoc(db, co, kind, id) {
     W('SELECT * FROM staff WHERE id=$1', [dn.staff_id]), W('SELECT * FROM staff WHERE id=$1', [dn.handed_by])]);
   const [cu, to] = await Promise.all([W('SELECT * FROM customers WHERE id=$1', [d.customer_id]), W('SELECT * FROM locations WHERE id=$1', [p.to_loc])]);
   const shipLines = dn.ship_to.split('\n').map(esc);
+  const sigs = (await db.query('SELECT role, name, png, signed_at FROM signatures WHERE delivery_note_id=$1', [dn.id])).rows;
+  const sig = role => { const s = sigs.find(x => x.role === role); return s ? { ...s, img: `<img class="sig" alt="Unterschrift ${esc(s.name)}" src="data:image/png;base64,${s.png.toString('base64')}">` } : null; };
+  const got = sig('empfaenger'), drv = sig('fahrer');
   if (kind === 'ls') {
     const addr = `${shipLines[0] || ''}${dn.ship_hint ? `<br>${esc(dn.ship_hint)}` : ''}${shipLines.slice(1).map(l => `<br>${l}`).join('')}`;
     return sheet(co, `Lieferschein ${dn.no}`, `<div class="tw"><table class="items"><thead><tr><th>Pos.</th><th>Artikel</th><th>Charge / MHD</th><th class="r">Menge</th></tr></thead>
       <tbody>${lines.map(l => `<tr><td>${l.opos}</td><td>${artTxt(l)}${l.per_unit > 1 ? `<br><span class="sub">${l.qty_units} ${esc(unitTxt(l.unit, l.qty_units))} zu je ${l.per_unit} ${esc(l.base_unit)}</span>` : ''}</td><td>${lotTxt(l)}</td><td class="r">${esc(qtyTxt(l, l.qty_base))}</td></tr>`).join('')}</tbody>
       <tfoot><tr class="sum"><td colspan="3">Packstücke gesamt</td><td class="r">${dn.packages}</td></tr></tfoot></table></div>
       <p>Bruch oder Fehlmenge bitte hier eintragen (Position, Stückzahl):</p><div class="write"></div>
-      <div class="sign"><div>Ware erhalten · Datum, Name</div><div>Unterschrift Empfänger</div></div>`,
+      ${got ? `<div class="sign"><div>Ware erhalten · ${fmtDT(got.signed_at)}, ${esc(got.name)}</div><div>${got.img}Unterschrift Empfänger</div></div>` : '<div class="sign"><div>Ware erhalten · Datum, Name</div><div>Unterschrift Empfänger</div></div>'}`,
     { addr, meta: [['Belegdatum', fmtD(dn.created_at)], ['Kundennummer', esc(cu.no)], ['Kundenauftrag', esc(d.no)], ...refMeta(d), ['Packstücke', `${dn.packages}`], ['Erstellt von', esc(st ? st.name : '–')]] });
   }
   // wa: Abholnachweis (intern)
@@ -167,6 +170,7 @@ async function renderWarehouseDoc(db, co, kind, id) {
       <tr><td>Abholzeit</td><td>${fmtDT(dn.handed_at)}</td></tr>
       <tr><td>Status</td><td>${state}</td></tr>
       ${dn.deviation_note ? `<tr><td>Bemerkung</td><td>${esc(dn.deviation_note).replace(/\n/g, '<br>')}</td></tr>` : ''}</tbody></table></div>
+      ${drv || got ? `<div class="sign">${drv ? `<div>${drv.img}Unterschrift Fahrer · ${esc(drv.name)}, ${fmtDT(drv.signed_at)}</div>` : ''}${got ? `<div>${got.img}Unterschrift Empfänger · ${esc(got.name)}, ${fmtDT(got.signed_at)}</div>` : ''}</div>` : ''}
       <h3>Übergebene Ware</h3>
       <div class="tw"><table class="items"><thead><tr><th>Pos.</th><th>Artikel</th><th>Charge / MHD</th><th class="r">Menge</th>${dn.delivered_at ? '<th class="r">Bruch</th><th class="r">Fehlt</th><th class="r">Angenommen</th>' : ''}</tr></thead>
       <tbody>${lines.map(l => `<tr><td>${l.opos}</td><td>${artTxt(l)}</td><td>${lotTxt(l)}</td><td class="r">${esc(qtyTxt(l, l.qty_base))}</td>${dn.delivered_at ? `<td class="r">${l.damaged_units}</td><td class="r">${l.missing_units}</td><td class="r"><b>${l.qty_units - bad(l)}</b></td>` : ''}</tr>`).join('')}</tbody></table></div>

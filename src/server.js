@@ -13,6 +13,7 @@ const { renderDocument, renderPublicForm, renderWarehouseDoc } = render;
 const L = require('./lager');
 const { createMusterlauf } = require('./muster');
 const { importOrders } = require('./import');
+const mobil = require('./mobil');
 const { toCsv } = require('./csv');
 const QR = require('qrcode');
 
@@ -29,21 +30,24 @@ app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY)
 app.disable('x-powered-by');
 
 // ---------- Sicherheits-Header ----------
+const isApp = req => /^\/app(\/|$)/.test(req.path);
 app.use((req, res, next) => {
   res.set({
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
     'X-Frame-Options': req.path.startsWith('/f/') ? 'ALLOWALL' : 'DENY',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    // Nur die Handy-App unter /app darf Kamera (Barcodes, Fotos) und Mikrofon (Sprachbefehle) nutzen und den Barcode-Leser (WebAssembly) starten
+    'Permissions-Policy': `camera=(${isApp(req) ? 'self' : ''}), microphone=(${isApp(req) ? 'self' : ''}), geolocation=()`,
     'Content-Security-Policy': req.path.startsWith('/f/')
       ? "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors *"
-      : "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      : `default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'${isApp(req) ? " 'wasm-unsafe-eval'" : ''}; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   });
   if (IS_PROD && process.env.COOKIE_SECURE !== 'false') res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   next();
 });
 
 app.use('/api/orders/import', express.json({ limit: '2mb' })); // Auftragsdatei mit bis zu 2.000 Zeilen
+app.use('/api/app/do', mobil.jsonLimit); // Buchungen der Handy-App, auch mit Foto oder Unterschrift
 app.use(express.json({ limit: '200kb' }));
 
 // ---------- Hilfen ----------
@@ -339,12 +343,14 @@ app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (re
   const mails = (await q('SELECT subject, to_addr, status, created_at, sent_at FROM outbox WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
   const lief = (await q(`SELECT dn.no AS lieferschein, d.no AS auftrag, dn.ship_to AS lieferanschrift, dn.ship_hint AS lieferhinweis, dn.delivered_at AS zugestellt, dn.received_by AS angenommen_von, dn.deviation_note AS bemerkung
       FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1 ORDER BY dn.created_at`, [cu.id])).rows;
+  const fotos = (await q(`SELECT p.id, p.kind AS art, p.note AS bemerkung, p.created_at AS aufgenommen FROM photos p LEFT JOIN delivery_notes dn ON dn.id=p.delivery_note_id LEFT JOIN documents d ON d.id=dn.order_id
+      WHERE p.customer_id=$1 OR d.customer_id=$1 ORDER BY p.created_at`, [cu.id])).rows;
   await tx(c => ops.audit(c, ctxOf(req), `Datenauskunft zu ${cu.no} erstellt (Art. 15 DSGVO)`));
   const out = {
     erstellt: new Date().toISOString(), verantwortlicher: { name: req.company.name, anschrift: `${req.company.street}, ${req.company.zip} ${req.company.city}`.trim(), email: req.company.email },
     person: { kundennummer: cu.no, name: cu.name, ansprechpartner: cu.contact, email: cu.email, telefon: cu.phone, strasse: cu.street, plz: cu.zip, ort: cu.city,
       quelle: cu.source, einwilligung: cu.consent, einwilligung_am: cu.consent_at, notiz: cu.note, angelegt: cu.created_at },
-    belege: docs, lieferungen: lief, emails: mails,
+    belege: docs, lieferungen: lief, emails: mails, fotos,
     zwecke: 'Bearbeitung von Anfragen, Angeboten, Aufträgen und Rechnungen (Art. 6 Abs. 1 lit. b DSGVO); Aufbewahrung von Rechnungen 8 Jahre (§ 147 AO).',
   };
   res.set('Content-Disposition', `attachment; filename="Auskunft-${cu.no}.json"`);
@@ -452,6 +458,9 @@ app.get('/lager/:kind/:id', wrap(async (req, res) => {
   if (!html) return res.status(404).send('Beleg nicht gefunden.');
   res.type('html').send(html);
 }));
+
+// ---------- Handy-App ----------
+mobil.mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf, pageCompany });
 
 // ---------- Postausgang ----------
 app.post('/api/outbox/:id/manual', requireAuth, requireCompany, wrap(async (req, res) => {
@@ -678,7 +687,7 @@ app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.htm
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   if (err instanceof UserError) return res.status(err.status).json({ error: err.message });
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Ungültige Anfrage.' });
-  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Die Datei ist zu groß (höchstens 2 MB). Bitte in mehrere Dateien teilen.' });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Die Datei ist zu groß. Aufträge dürfen höchstens 2 MB haben, Fotos höchstens 3 MB.' });
   if (['22021', '22003', '22008', '22007'].includes(err.code)) return res.status(400).json({ error: 'Eine Eingabe enthält unzulässige Zeichen, ein unmögliches Datum oder eine zu große Zahl.' });
   if (err.code === '22P02') return res.status(404).json({ error: 'Nicht gefunden.' });
   console.error('[Fehler]', req.method, req.path, err);
