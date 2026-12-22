@@ -308,3 +308,9 @@ a.btn{color:inherit;text-decoration:none}
 .fld select{width:100%;min-width:0}
 .what{min-width:210px}
 @media (min-width:761px){.docs td,.docs th{padding-left:12px;padding-right:12px}.docs td:first-child,.docs th:first-child{padding-left:20px}.docs td:last-child{padding-right:20px}}
+/* Lagerbestand im Cockpit */
+.k5{grid-template-columns:repeat(5,minmax(0,1fr))}
+a.kpi{color:inherit;text-decoration:none}
+a.kpi:hover{border-color:var(--line-2)}
+@media (max-width:1180px){.k5{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:760px){.k5{grid-template-columns:repeat(2,minmax(0,1fr))}}

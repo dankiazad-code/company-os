@@ -4,6 +4,7 @@
 // Erneutes Anlegen ersetzt die alte Musterfirma vollständig (echte Firmen werden nie berührt).
 const ops = require('./ops');
 const L = require('./lager');
+const N = require('./nachbestellung');
 
 const NAME = 'Musterhandel West · Demo';
 const GUEST_DEFAULT = 'geschaeftsfuehrung@musterhandel.demo';
@@ -37,8 +38,13 @@ async function addSecondOrder(c, ctx, oliven) {
     await L.receive(c, ctx, po.id, { location_id: loc.id, staff_id: mira.id, qty_units: qty, batch, best_before: inMonths(months) });
   }
   const { customer: cu } = await ops.createCustomer(c, ctx, { name: 'Musterladen Mitte · Demo', contact: 'Warenannahme', street: 'Demoplatz 2', zip: '00000', city: 'Musterstadt', source: 'Telefon' });
-  return (await ops.createOrder(c, ctx, { customerId: cu.id, ref: 'DEMO-B-2001', lines: [
-    { article_id: oliven.id, qty: 2 }, { article_id: ajvar.id, qty: 5 }, { article_id: bulgur.id, qty: 3 }] })).order;
+  const { order } = await ops.createOrder(c, ctx, { customerId: cu.id, ref: 'DEMO-B-2001', lines: [
+    { article_id: oliven.id, qty: 2 }, { article_id: ajvar.id, qty: 5 }, { article_id: bulgur.id, qty: 3 }] });
+  // Nach diesem Auftrag sind noch 5 Kartons Bulgur verfügbar: Das System schlägt von selbst eine Nachbestellung vor
+  await N.setRule(c, ctx, bulgur.id, { reorder_at: 5, reorder_qty: 20, supplier: 'Mühle Muster · Demo' });
+  await N.setRule(c, ctx, ajvar.id, { reorder_at: 4, reorder_qty: 10, supplier: 'Paprikahof · Demo' });
+  await N.check(c, ctx);
+  return order;
 }
 
 // addUser: Funktion aus dem Server, die einen Zugang mit Startpasswort anlegt

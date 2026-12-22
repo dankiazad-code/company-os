@@ -55,6 +55,7 @@ const FLOWS = [
   { id: 8, name: 'Bewertung anfragen', trig: 'Rechnung bezahlt', act: 'Dankes-E-Mail mit Link zur Google-Bewertung' },
   { id: 9, name: 'Steuerberater-Export', trig: 'Klick auf Monatsexport', act: 'Rechnungsliste als CSV für die Kanzlei' },
   { id: 10, name: 'Wochenüberblick', trig: 'Immer aktuell im Cockpit', act: 'Umsatz, offene Posten, neue Anfragen der Woche' },
+  { id: 11, name: 'Nachbestellung vorschlagen', trig: 'Verfügbare Ware erreicht den eingestellten Meldebestand', act: 'Bestellvorschlag mit Menge und Lieferant, wartet auf deine Freigabe' },
 ];
 
 // Erfundene Beispielkunden, nur für die Beispielfirma.
