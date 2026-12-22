@@ -29,6 +29,14 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Bei der Zustellung werden Bruch und Fehlmenge je Position erfasst. Das Büro klärt die Abweichung, erst danach entsteht die Rechnung, und zwar nur über die angenommene Menge.
   - Rückruf: Herkunft, Empfänger und Restbestand einer Charge, als Druckseite und CSV.
   - Doppelt gesendete Buchungen, Nachdruck und doppelte Übergabe verändern den Bestand nicht (Tests `test/lager.test.js` und `test/positionen.test.js`).
+- **Handy-App für Mitarbeiter** unter `/app/`, für Büro und Lager, mit denselben Zugangsdaten. Ohne App-Store: im Browser öffnen und zum Startbildschirm hinzufügen.
+  - Scannen mit der Kamera: Artikel (EAN, GS1 mit Charge und MHD, eigene QR-Etiketten unter `/etiketten`), Lagerplätze und Belege. Beim Packen warnt die App vor falschem Artikel und falscher Charge.
+  - Wareneingang, Packen, Lieferschein, Übergabe und Zustellung mit Unterschrift, Schadensfotos, Kunden, Notizen, Aufträge.
+  - Zeiterfassung mit Pausen, Korrekturen mit Grund (im Änderungsprotokoll), Hinweisen nach dem Arbeitszeitgesetz und Tabelle für den Inhaber.
+  - Ohne Internet: Buchungen warten auf dem Handy und werden später in derselben Reihenfolge gesendet, ohne Doppelbuchung. Neu zuteilen, Kunden suchen und Übersichten brauchen Internet. Beim Abmelden werden die Daten auf dem Handy gelöscht.
+  - Push-Nachrichten bei neuen Aufträgen, Schäden und Abweichungen (Android; iPhone ab iOS 16.4, wenn die App auf dem Home-Bildschirm liegt). Die Nachrichten laufen verschlüsselt über Google, Apple oder Mozilla.
+  - Sprachbefehle sind ausgeschaltet, bis jemand sie einschaltet. Die Spracherkennung kommt vom Browser und schickt die Aufnahme an dessen Anbieter.
+  - Kamera und Push brauchen HTTPS (auf dem Server durch Caddy vorhanden).
 - **Austausch mit dem Warenwirtschaftsprogramm**:
   - Aufträge einlesen (`POST /api/orders/import`): CSV in UTF-8 mit `bestellnummer; kunde; artikel; menge; preis` (Preis optional), höchstens 2.000 Zeilen, mit Probelauf. `kunde` ist die Kundennummer oder der genaue Name, `artikel` die Artikelnummer. Dieselbe Bestellnummer eines Kunden wird nie doppelt angelegt.
   - Geprüfte Liefermengen ausgeben (`GET /api/lager/delivery-notes.csv`): nur zugestellte Lieferungen ohne offene Abweichung.

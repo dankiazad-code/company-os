@@ -37,6 +37,20 @@ test('Push: nur bekannte Dienste, gleiche Meldungen werden zusammengefasst', () 
   assert.deepStrictEqual(push.bundle([r(1), r(2)]).map(x => [x.title, x.body]), [['2 neue Aufträge', 'AB-1, AB-2']]);
 });
 
+test('Sprachbefehle werden richtig gedeutet', () => {
+  const { parse } = require('../public/app/voice');
+  for (const [text, cmd, arg = ''] of [['Pause beenden', 'in'], ['Pause', 'pause'], ['Feierabend!', 'out'], ['Suche grüne Oliven', 'search', 'grüne Oliven'], ['Öffne Auftrag 12', 'order', '12'],
+    ['nächste', 'done'], ['zurück', 'back'], ['Nein', 'no'], ['Jacke', '']]) assert.deepStrictEqual(parse(text), { cmd, arg }, text);
+});
+
+test('Offline-Start: jede Datei der Seite liegt im Zwischenspeicher des Service Workers', () => {
+  const fs = require('node:fs'), path = require('node:path'), dir = path.join(__dirname, '../public/app');
+  const sw = fs.readFileSync(path.join(dir, 'sw.js'), 'utf8'), shell = [...sw.match(/SHELL = \[(.*?)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  for (const f of shell) assert.ok(f === '/app/' || fs.existsSync(path.join(dir, f.replace('/app/', ''))), f);
+  for (const [, f] of fs.readFileSync(path.join(dir, 'index.html'), 'utf8').matchAll(/(?:script src|stylesheet" href)="([^"]+)"/g)) assert.ok(shell.includes(f), f);
+  assert.ok(!shell.some(f => f.startsWith('/api/')), 'Firmendaten gehören nicht in diesen Speicher');
+});
+
 test('App: Scannen bis Zustellung, Nachreichen ohne Doppelbuchung, Zeiten, Fotos, Push', { skip: !URL_ && 'TEST_DATABASE_URL nicht gesetzt' }, async t => {
   const db = require('../src/db');
   await db.q('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
