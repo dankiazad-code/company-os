@@ -215,4 +215,20 @@ function chargePage(co, t) {
   { meta: [['Stand', fmtDT(new Date())], ['MHD', best || '–'], ['Belieferte Kunden', String(new Set(t.shipped.map(r => r.customer_no || r.customer)).size)]] });
 }
 
-module.exports = { chargePage, renderWarehouseDoc, renderDocument, renderPublicForm, renderChat, esc };
+// Startseite der Demo
+function demoPage(ok, state) {
+  const note = { angemeldet: 'Sie sind in diesem Browser bereits bei Company OS angemeldet. Beim Start der Demo werden Sie dort abgemeldet.', laeuft: '', neu: '' }[state];
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>Company OS · Demo</title><link rel="stylesheet" href="/app.css"></head><body><div class="auth"><main class="box start">
+<div class="brand"><div class="logo">C</div><div><b>Company OS</b><small>Demo mit erfundenen Daten</small></div></div>
+${ok ? `<h1>Wo bleibt unsere Ware?</h1>
+<p class="lead">Begleiten Sie eine Bestellung über 40 Kartons: vom Einlesen über Lager und Fahrer bis zum Rückruf. Sie bedienen dabei die echte Software. Es sind 10 kurze Schritte.</p>
+<ul><li>Sie brauchen kein Passwort.</li><li>Sie können nichts kaputt machen. Mit „Von vorn“ beginnt alles neu.</li><li>Alle Firmen, Personen und Preise sind erfunden. Bitte tragen Sie nichts Echtes ein.</li><li>Ihre Eingaben werden nach 7 Tagen gelöscht.</li></ul>
+${note ? `<p class="note">${note}</p>` : ''}<p class="err" id="err" role="alert" hidden></p>
+${state === 'laeuft' ? '<a class="btn primary" href="/#lager">Demo fortsetzen</a><button class="btn wide" type="button" id="go">Neu beginnen</button>' : '<button class="btn primary" type="button" id="go">Demo starten</button>'}
+<p class="foot">Zum Wiedererkennen merkt sich Ihr Browser ein technisch notwendiges Cookie.</p><script src="/demo.js"></script>`
+    : '<h1>Diese Demo ist beendet</h1><p class="lead">Der Link ist nicht mehr freigeschaltet. Bitte fragen Sie die Person, die Ihnen den Link gegeben hat.</p>'}
+</main></div></body></html>`;
+}
+
+module.exports = { demoPage, chargePage, renderWarehouseDoc, renderDocument, renderPublicForm, renderChat, esc };

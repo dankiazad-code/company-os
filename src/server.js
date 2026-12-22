@@ -12,6 +12,7 @@ const render = require('./render');
 const { renderDocument, renderPublicForm, renderChat, renderWarehouseDoc } = render;
 const L = require('./lager');
 const { createMusterlauf } = require('./muster');
+const besuch = require('./besuch');
 const { importOrders } = require('./import');
 const { toCsv } = require('./csv');
 const Bot = require('./chatbot');
@@ -86,12 +87,18 @@ async function loadSession(req) {
   if (Date.now() - new Date(row.last_seen).getTime() > 60e3) q('UPDATE sessions SET last_seen=now() WHERE token_hash=$1', [row.token_hash]).catch(() => {});
 }
 
+const visitWrites = A.rateLimiter(200, 10 * 60e3);
 app.use('/api', wrap(async (req, res, next) => {
   // CSRF-Schutz: ändernde Anfragen nur mit eigenem Header (Browser senden ihn nicht von fremden Seiten)
   if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.path.startsWith('/public/') && req.get('X-COS') !== '1') {
     return res.status(403).json({ error: 'Anfrage abgelehnt.' });
   }
   await loadSession(req);
+  // Demo-Besucher: eigene Musterfirma frei benutzen, sonst nichts ändern
+  if (req.user?.is_demo_visitor && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.path.startsWith('/public/')) {
+    if (!besuch.mayWrite(req.path)) return res.status(403).json({ error: 'Das ist in der Demo ausgeschaltet.' });
+    if (!visitWrites(req.user.id)) return res.status(429).json({ error: 'Das waren viele Eingaben auf einmal. Bitte kurz warten.' });
+  }
   next();
 }));
 
@@ -170,7 +177,8 @@ app.post('/api/auth/login', wrap(async (req, res) => {
 }));
 
 app.post('/api/auth/logout', wrap(async (req, res) => {
-  if (req.sessionHash) await q('DELETE FROM sessions WHERE token_hash=$1', [req.sessionHash]);
+  if (req.user?.is_demo_visitor) await tx(c => besuch.endVisit(c, req.user));
+  else if (req.sessionHash) await q('DELETE FROM sessions WHERE token_hash=$1', [req.sessionHash]);
   setSessionCookie(req, res, '', 0);
   res.json({ ok: true });
 }));
@@ -179,7 +187,7 @@ app.get('/api/me', wrap(async (req, res) => {
   if (!req.user) return res.status(401).json({ error: 'Bitte melde dich an.' });
   const u = req.user;
   res.json({
-    user: { id: u.id, email: u.email, name: u.name, isAdmin: u.is_platform_admin, mustChangePw: u.must_change_pw, totp: u.totp_enabled },
+    user: { id: u.id, email: u.email, name: u.name, isAdmin: u.is_platform_admin, mustChangePw: u.must_change_pw, totp: u.totp_enabled, isGuest: u.is_demo_visitor },
     companies: await memberships(u.id),
     companyId: req.sessionCompanyId,
     mail: mailConfigured(),
@@ -269,6 +277,7 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
     audit: ['owner', 'admin'].includes(req.role) ? auditR.rows : [],
     catalog: { presets: PRESETS, flows: FLOWS, sources: SOURCES },
     mail: mailConfigured(), serverTime: new Date().toISOString(),
+    ...(req.user.is_demo_visitor ? { tour: besuch.tour } : {}),
   });
 }));
 
@@ -595,7 +604,7 @@ app.get('/api/admin/companies', requireAuth, requireAdmin, wrap(async (req, res)
             (SELECT count(*)::int FROM memberships m WHERE m.company_id=co.id) AS users,
             (SELECT count(*)::int FROM customers cu WHERE cu.company_id=co.id) AS customers,
             (SELECT string_agg(u.email, ', ') FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=co.id AND m.role='owner') AS owners
-       FROM companies co ORDER BY co.is_demo, co.created_at DESC`);
+       FROM companies co WHERE co.demo_expires_at IS NULL ORDER BY co.is_demo, co.created_at DESC`);
   res.json({ companies: r.rows });
 }));
 
@@ -617,6 +626,16 @@ app.post('/api/admin/companies', requireAuth, requireAdmin, wrap(async (req, res
 app.post('/api/admin/musterlauf', requireAuth, requireAdmin, wrap(async (req, res) => {
   const out = await tx(c => createMusterlauf(c, { user: req.user, ip: req.ip }, { guestEmail: req.body.guestEmail, guestName: req.body.guestName, zweiter: !!req.body.zweiter }, addUserToCompany));
   res.json(out);
+}));
+
+// Demo-Link für Interessenten: ein- und ausschalten
+app.get('/api/admin/demo-link', requireAuth, requireAdmin, wrap(async (req, res) => {
+  res.json({ link: besuch.publicLink(await besuch.linkOf(db.pool)) });
+}));
+app.post('/api/admin/demo-link', requireAuth, requireAdmin, wrap(async (req, res) => {
+  const on = req.body.on === true, who = { user: req.user, ip: req.ip };
+  const l = await tx(c => (on ? besuch.switchOn(c, who) : besuch.switchOff(c, who)));
+  res.json({ link: besuch.publicLink(l || null) });
 }));
 
 app.post('/api/admin/companies/:id/delete', requireAuth, requireAdmin, wrap(async (req, res) => {
@@ -732,6 +751,29 @@ app.get('/c/:key', wrap(async (req, res) => {
   const x = await publicBot(req);
   if (!x) return res.status(404).type('text').send('Der Chat ist gerade nicht verfügbar.');
   res.type('html').send(renderChat(x.co, Bot.publicConfig(x.co, x.bot)));
+}));
+
+// ---------- Demo zum Anklicken ----------
+// Der Aufruf des Links zeigt nur die Startseite. Erst der Knopf legt eine Musterfirma an (Vorschau-Programme lösen nichts aus).
+app.get('/demo/:key', wrap(async (req, res) => {
+  await loadSession(req);
+  const ok = !!(await besuch.validLink(db.pool, req.params.key));
+  const state = req.user?.is_demo_visitor && req.sessionCompanyId ? 'laeuft' : req.user ? 'angemeldet' : 'neu';
+  res.set('Cache-Control', 'no-store').status(ok ? 200 : 404).type('html').send(render.demoPage(ok, state));
+}));
+const visitLimiter = A.rateLimiter(10, 10 * 60e3);
+app.post('/api/demo-visit', wrap(async (req, res) => {
+  if (!visitLimiter(req.ip)) return res.status(429).json({ error: 'Zu viele Versuche. Bitte in 10 Minuten erneut versuchen.' });
+  const { user, company } = await tx(c => besuch.startVisit(c, { key: req.body.key, ip: req.ip }));
+  if (req.user?.is_demo_visitor) await tx(c => besuch.endVisit(c, req.user));
+  if (req.sessionHash) await q('DELETE FROM sessions WHERE token_hash=$1', [req.sessionHash]);
+  await createSession(req, res, user, company.id);
+  res.json({ ok: true });
+}));
+app.post('/api/demo-visit/restart', requireAuth, requireCompany, wrap(async (req, res) => {
+  if (!req.user.is_demo_visitor) throw new UserError('Nur in der Demo möglich.', 403);
+  await tx(c => besuch.restartVisit(c, ctxOf(req)));
+  res.json({ ok: true });
 }));
 
 // ---------- Statische Oberfläche ----------
