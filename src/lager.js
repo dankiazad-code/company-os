@@ -194,6 +194,7 @@ async function receive(c, ctx, poId, f) {
   if (done) return { receipt: done, repeated: true, message: `Eingang ${done.no} ist bereits gebucht. Der Bestand bleibt unverändert.` };
   const a = await artOf(c, co, po.article_id);
   const loc = await locOf(c, co, f.location_id);
+  await require('./regal').assertNotRented(c, co.id, loc);
   const person = await staffOf(c, co, f.staff_id, 'Annahme');
   if (!person) throw new UserError('Bitte auswählen, wer die Ware angenommen hat.');
   const qty = int(f.qty_units, 'Gezählte Menge');

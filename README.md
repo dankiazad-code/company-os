@@ -49,6 +49,10 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Ohne Internet: Buchungen warten auf dem Handy und werden später in derselben Reihenfolge gesendet, ohne Doppelbuchung. Neu zuteilen, Kunden suchen und Übersichten brauchen Internet. Beim Abmelden werden die Daten auf dem Handy gelöscht.
   - Push-Nachrichten bei neuen Aufträgen, Schäden und Abweichungen (Android; iPhone ab iOS 16.4, wenn die App auf dem Home-Bildschirm liegt). Die Nachrichten laufen verschlüsselt über Google, Apple oder Mozilla.
   - Sprachbefehle sind ausgeschaltet, bis jemand sie einschaltet. Die Spracherkennung kommt vom Browser und schickt die Aufnahme an dessen Anbieter.
+  - Zählen per Foto: Das Handy liest alle Barcodes auf einem Foto und zählt sie, auch ohne Internet. Ware ohne Barcode kann eine KI erkennen. Das ist aus, bis ein KI-Schlüssel da ist, die Firma für KI freigegeben ist (Beispielfirmen sind es immer) und der Inhaber es unter „Mehr“ einschaltet. Fotos gehen dann an Anthropic in den USA und werden in Company OS nicht gespeichert. Beides ist ein Vorschlag, den ein Mensch bestätigt: Verdeckte Kartons sieht kein Foto.
+  - Lager-Navigation: Der Inhaber zeichnet unter „Mehr“, „Lagerplan“ Regale, Hindernisse und Eingang auf ein Raster. Beim Packen sortiert die App die Plätze nach dem kürzesten Weg (bis 10 Halte garantiert, darüber eine gute Näherung) und zeigt ihn als Karte. Eine Ortung gibt es nicht: Die App rechnet ab dem letzten gepackten Platz.
+  - Team-Chat für alle in der Firma, Nachrichten werden nach 90 Tagen gelöscht. Push nennt weder Absender noch Inhalt.
+  - Stempelstellen: NFC-Chip oder QR-Aushang am Eingang öffnet direkt „Kommen“ und „Gehen“. Beschreiben kann den Chip nur Chrome auf Android, lesen können ihn auch iPhones ab XS (dort öffnet sich Safari, nicht die App vom Home-Bildschirm). Der Chip beweist keine Anwesenheit, weil sich die Adresse auch von woanders öffnen lässt.
   - Kamera und Push brauchen HTTPS (auf dem Server durch Caddy vorhanden).
 - **Austausch mit dem Warenwirtschaftsprogramm**:
   - Aufträge einlesen (`POST /api/orders/import`): CSV in UTF-8 mit `bestellnummer; kunde; artikel; menge; preis` (Preis optional), höchstens 2.000 Zeilen, mit Probelauf. `kunde` ist die Kundennummer oder der genaue Name, `artikel` die Artikelnummer. Dieselbe Bestellnummer eines Kunden wird nie doppelt angelegt.
@@ -85,6 +89,11 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Löschung nach Art. 17: vollständig, oder nur Kontaktdaten, wenn Rechnungen aufbewahrt werden müssen.
   - Änderungsprotokoll: wer, wann, was, von welcher IP.
 - **Steuerberater-Export**: Rechnungen eines Monats als CSV-Datei (Excel-tauglich).
+- **Gewinn-Auswertung** (Menüpunkt „Gewinn“, nur für den Inhaber):
+  - Rangliste der Kunden und Produkte nach Rohgewinn, mit Umsatz und Marge, für Monat, Jahr, 12 Monate oder alles, auch als CSV. Ein Klick auf eine Zeile zeigt, woraus sie sich zusammensetzt.
+  - Einkaufspreise trägt der Inhaber dort ein, netto je Verkaufseinheit und mit „gilt ab“. Vor dem ersten Preis gilt der erste Preis. Für Leistungen ohne Ware sind es die direkten Kosten, 0 ist erlaubt.
+  - Umsatz sind alle gestellten Rechnungen abzüglich Stornos, auch unbezahlte. Bruch und Fehlmenge zählen als Verlust. Fehlt ein Einkaufspreis, steht dort „Preis fehlt“ statt eines Gewinns.
+  - Mitarbeiter, Demo-Besucher und der Plattform-Administrator bekommen weder Gewinn noch Einkaufspreise (Test `test/gewinn.test.js`).
 - **Beispielfirma** auf Knopfdruck, mit 24 erfundenen Kunden über 11 Monate. Gedacht zum Zeigen. E-Mails werden dort nie verschickt.
 
 ## Was es (noch) nicht kann
@@ -92,6 +101,7 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 - Keine Teillieferungen: Je Auftrag gibt es eine Entnahme und einen Lieferschein. Abgelehnte Ware wird nicht automatisch zurückgebucht.
 - Vor dem Update auf Positionen wurde bei der Entnahme immer die älteste Charge eingetragen. Für diese alten Lieferungen ist die Zuordnung zu Kunden bei einem Rückruf nicht sicher; wo eine Charge dadurch überzogen ist, steht auf der Rückrufliste ein Hinweis.
 - Keine E-Rechnung (ZUGFeRD/XRechnung) und kein automatischer Bankabgleich. Zahlungen und Teilzahlungen bucht man mit „Zahlung buchen“.
+- Der Rohgewinn enthält keine Löhne, Miete, Fracht oder Mahngebühren. Der Einkaufspreis gilt je Artikel ab einem Tag, nicht je Charge.
 - Kein Logo-Upload.
 - Tourenplanung: Kilometer und Zeiten sind Schätzwerte aus den Postleitzahlen, ohne Verkehr, Fähren und genaue Straße. Je Fahrzeug und Tag eine Tour, höchstens 200 Kunden je Tag, nur Deutschland. Gewicht und Volumen werden nicht geprüft, nur Packstücke.
 - Urlaub nur in ganzen Tagen, ohne Resturlaub aus dem Vorjahr und ohne Feiertage einzelner Bundesländer. Eine Krankmeldung im Urlaub schreibt keine Urlaubstage gut.
@@ -234,6 +244,7 @@ Aufbau:
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
 | `src/nachbestellung.js` | Bestand je Artikel, Bestellvorschläge, Freigabe |
 | `src/portal.js`, `public/portal.*` | Kundenportal |
+| `src/regal.js` | Vermietete Regalplätze: Verträge, Belegung, Monatsmiete |
 | `src/ablauf.js` | Warnung vor ablaufender Ware, Ausbuchung |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
 | `src/chatbot.js` | Website-Chatbot |

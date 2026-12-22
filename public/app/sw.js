@@ -1,7 +1,7 @@
 'use strict';
 // Hält die App ohne Internet startbereit und zeigt Push-Nachrichten. Firmendaten (/api/…) werden hier nie gespeichert.
-const CACHE = 'cos-app-2';
-const SHELL = ['/app/', '/app/app.css', '/app/app.js', '/app/codes.js', '/app/voice.js', '/app/store.js', '/app/scan.js', '/app/manifest.webmanifest', '/app/icon-192.png', '/app/vendor/zxing_reader.js', '/app/vendor/zxing_reader.wasm'];
+const CACHE = 'cos-app-3';
+const SHELL = ['/app/', '/app/app.css', '/app/app.js', '/app/route.js', '/app/extras.js', '/app/codes.js', '/app/voice.js', '/app/store.js', '/app/scan.js', '/app/manifest.webmanifest', '/app/icon-192.png', '/app/vendor/zxing_reader.js', '/app/vendor/zxing_reader.wasm'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));

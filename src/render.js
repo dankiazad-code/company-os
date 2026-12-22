@@ -29,7 +29,7 @@ ${co.is_demo ? '<div class="warn noprint">Beispielfirma mit erfundenen Daten.</d
     <tr><td>Datum</td><td>${fmtD(d.date)}</td></tr>
     <tr><td>Kundennummer</td><td>${esc(cu.no)}</td></tr>
     ${d.customer_ref ? `<tr><td>Ihre Bestellnummer</td><td>${esc(d.customer_ref)}</td></tr>` : ''}
-    ${isInvoice || (isStorno && d.delivered_at) ? `<tr><td>Leistungsdatum</td><td>${fmtD(d.delivered_at || d.date)}</td></tr>` : ''}${isInvoice ? `<tr><td>Fällig bis</td><td>${fmtD(d.due)}</td></tr>` : ''}
+    ${(isInvoice && !d.period) || (isStorno && d.delivered_at) ? `<tr><td>Leistungsdatum</td><td>${fmtD(d.delivered_at || d.date)}</td></tr>` : ''}${d.period ? `<tr><td>Leistungszeitraum</td><td>${esc(d.period)}</td></tr>` : ''}${isInvoice ? `<tr><td>Fällig bis</td><td>${fmtD(d.due)}</td></tr>` : ''}
     ${d.from_no ? `<tr><td>${isStorno ? 'Storno zu Rechnung' : 'Bezug'}</td><td>${esc(d.from_no)}</td></tr>` : ''}
   </table></section>
   <div class="tw"><table class="items"><thead><tr><th>Pos.</th><th>Leistung</th><th class="r">Menge</th><th class="r">Einzelpreis</th>${groups.length > 1 ? '<th class="r">USt.</th>' : ''}<th class="r">Betrag</th></tr></thead>

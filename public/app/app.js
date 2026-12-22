@@ -17,7 +17,8 @@ const P = {
   home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>', search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>', scan: '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M8 8v8M12 8v8M16 8v8"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>', more: '<path d="M4 7h16M4 12h16M4 17h16"/>', team: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 5a3.5 3.5 0 010 6.5M18 14.5c2.3.8 3.5 2.7 3.5 5.5"/>',
   back: '<path d="M14.5 5l-7 7 7 7"/>', next: '<path d="M9 5l7 7-7 7"/>', mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.500a6.5 6.5 0 0013 0M12 18v3"/>', cart: '<path d="M5 8h14l-1 12H6zM9 8V6a3 3 0 016 0v2"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-5 4-7 8-7s8 2 8 7"/>', note: '<path d="M5 4h14v16H5zM8.5 9h7M8.5 13h7"/>', photo: '<path d="M4 7h4l1.5-2.500h5L16 7h4v12H4z"/><circle cx="12" cy="13" r="3.5"/>', cloud: '<path d="M7 18h10a4 4 0 00.5-8 6 6 0 00-11.5 1.500A3.5 3.5 0 007 18z"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-5 4-7 8-7s8 2 8 7"/>', note: '<path d="M5 4h14v16H5zM8.5 9h7M8.5 13h7"/>', photo: '<path d="M4 7h4l1.5-2.500h5L16 7h4v12H4z"/><circle cx="12" cy="13" r="3.5"/>', chat: '<path d="M4 5h16v11H10l-4 4v-4H4z"/>', send: '<path d="M4 12l16-8-6 16-3-6z"/>', count: '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 16.500h7M16.500 13v7"/>',
+  cloud: '<path d="M7 18h10a4 4 0 00.5-8 6 6 0 00-11.5 1.500A3.5 3.5 0 007 18z"/>',
 };
 const ic = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
 const row = (href, title, sub = '', tag = '') => `<a class="row" href="${href}"><div><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${tag}${ic('next')}</a>`;
@@ -189,6 +190,7 @@ const sigClear = () => $('.sig').clear();
 
 // ---------- Scannen ----------
 const openScan = () => CosScan.open({ title: 'Scannen', onCode: async code => {
+  const stamp = /\/app\/#stempeln\/([\w-]{10,60})$/.exec(code); if (stamp) { go('#stempeln/' + stamp[1]); return { close: true, good: true }; }
   const r = await st.scan(code);
   if (r.type === 'unknown') { CosScan.beep(false); go('#code/' + encodeURIComponent(r.code)); return { close: true, quiet: true }; }
   if (r.type === 'po') go(r.status === 'offen' ? '#eingang/' + r.id : '#start');
@@ -208,7 +210,7 @@ const V = {
     const B = buero ? orders('klaeren') + (h.drafts.length ? `<h2>Angebote freigeben (${h.drafts.length})</h2>${list(h.drafts.map(d => row('#angebot/' + d.id, d.customer, `${d.no} · ${eur(d.gross)}`)))}` : '')
       + (h.leads.length ? `<h2>Neue Anfragen (${h.leads.length})</h2>${list(h.leads.map(l => row('#kunde/' + l.id, l.name, `${l.source || ''} · ${fmtD(l.created_at)}`)))}` : '') + orders('fertig') : '';
     return { title: 'Hallo ' + (h.user.name.includes('@') ? '' : h.user.name.split(' ')[0]), live: true,
-      html: clockCard(h.time) + tourRows(h.tours) + `<div class="quick"><a href="#neuer-auftrag">${ic('cart')}Auftrag</a><a href="#neuer-kunde">${ic('user')}Kunde</a><a href="#notiz">${ic('note')}Notiz</a><a href="#foto">${ic('photo')}Foto</a></div>
+      html: clockCard(h.time) + tourRows(h.tours) + `<div class="quick"><a href="#neuer-auftrag">${ic('cart')}Auftrag</a><a href="#neuer-kunde">${ic('user')}Kunde</a><a href="#notiz">${ic('note')}Notiz</a><a href="#foto">${ic('photo')}Foto</a><a href="#zaehlen">${ic('count')}Zählen</a><a href="#chat">${ic('chat')}Chat${h.chat && h.chat.unread ? `<span class="badge" aria-label="${h.chat.unread} ungelesen">${h.chat.unread > 99 ? '99+' : h.chat.unread}</span>` : ''}</a></div>
         <div class="seg" role="group" aria-label="Aufgaben filtern">${[['alles', 'Alles'], ['lager', 'Lager'], ['buero', 'Büro']].map(([k, t]) => `<button type="button" data-a="filter" data-v="${k}" aria-pressed="${k === filter}">${t}</button>`).join('')}</div>${L + B || '<div class="card" style="margin-top:14px"><b>Alles erledigt</b><p class="muted">Gerade gibt es hier keine offenen Aufgaben.</p></div>'}`,
       on: { filter: el => { localStorage.setItem('cos-filter', el.dataset.v); softDraw(); } } };
   },
@@ -254,7 +256,7 @@ const V = {
 
   async platz(id) {
     const l = await st.place(id);
-    return { title: l.code, sub: l.name, html: `${l.stale ? '<p class="muted">Letzter Stand auf dem Handy</p>' : ''}<h2>Hier liegt</h2>${list(l.lots.map(x => row('#artikel/' + x.article_id, x.name, [x.sku, x.batch && 'Charge ' + x.batch, x.best_before && 'MHD ' + fmtD(x.best_before)].filter(Boolean).join(' · '), `<span class="tag ${x.expired ? 'bad' : ''}">${esc(qty(x, x.qty))}</span>`))) || '<div class="card"><p>Der Platz ist leer.</p></div>'}` };
+    return { title: l.code, sub: l.name, html: `${l.stale ? '<p class="muted">Letzter Stand auf dem Handy</p>' : ''}<h2>Hier liegt</h2>${list(l.lots.map(x => row('#artikel/' + x.article_id, x.name, [x.sku, x.batch && 'Charge ' + x.batch, x.best_before && 'MHD ' + fmtD(x.best_before)].filter(Boolean).join(' · '), `<span class="tag ${x.expired ? 'bad' : ''}">${esc(qty(x, x.qty))}</span>`))) || '<div class="card"><p>Der Platz ist leer.</p></div>'}<div class="btns">${X.wayLink(id)}</div>` };
   },
 
   code(code) {
@@ -271,11 +273,12 @@ const V = {
     return { title: 'Wareneingang', sub: `${p.no} · ${p.supplier}`, html: `<div class="card"><b>${esc(p.name)}</b><p class="muted">${esc(p.sku)} · bestellt ${esc(unit(p.qty_units, p))}</p></div>
       <button class="btn big" type="button" data-a="scan">${ic('scan')}Karton scannen und prüfen</button>
       <form data-f="ok">
-      ${field(`Gezählte Menge in ${p.unit === 'Karton' ? 'Kartons' : esc(p.unit)}`, 'qty_units', 'inputmode="numeric" pattern="[0-9]*" required autocomplete="off"', 'bitte wirklich zählen')}
+      ${field(`Gezählte Menge in ${p.unit === 'Karton' ? 'Kartons' : esc(p.unit)}`, 'qty_units', 'inputmode="numeric" pattern="[0-9]*" required autocomplete="off"', 'bitte wirklich zählen')}${X.photoBtn('Per Foto zählen')}
       <label for="f-location_id">Lagerplatz</label><div class="with-btn"><select id="f-location_id" name="location_id" required>${locs.length > 1 ? '<option value="">Bitte wählen</option>' : ''}${locs.map(l => `<option value="${l.id}">${esc(l.code)}${l.name ? ' · ' + esc(l.name) : ''}</option>`).join('')}</select><button class="btn" type="button" data-a="loc" aria-label="Lagerplatz scannen">${ic('scan')}</button></div>
       <div class="two"><div>${field('Charge', 'batch', `value="${esc(batch)}" autocomplete="off" autocapitalize="characters" ${a.track_batch ? 'required' : ''}`)}</div><div>${field('Haltbar bis', 'best_before', `type="date" value="${esc(bb)}" ${a.track_batch ? 'required' : ''}`)}</div></div>
       ${field('Lieferschein-Nr. des Lieferanten', 'supplier_doc', 'autocomplete="off"', 'falls vorhanden')}${field('Bemerkung', 'note', 'autocomplete="off"', 'freiwillig')}
       ${err}<div class="btns"><button class="btn primary big">Eingang buchen</button></div></form><p style="margin-top:14px"><a href="#foto/artikel/${a.id}">Ware beschädigt? Foto machen</a></p>`,
+      mount: root => X.mountCount(root, a, n => { $('[name=qty_units]').value = n; toast(`${n} eingetragen. Bitte mit der Ware vergleichen.`); }),
       on: {
         scan: () => scanInto('Karton scannen', async code => {
           const r = await st.scan(code), f = $('form[data-f=ok]');
@@ -319,12 +322,15 @@ const V = {
   async packen(id) {
     const o = await st.order(id);
     if (!o.pick || o.pick.status !== 'offen') { history.replaceState(null, '', '#auftrag/' + id); const v = await V.auftrag(id); view = null; setTimeout(draw); return v; }
-    const lines = o.pick.lines.sort(sortCode), key = 'pack:' + o.pick.id, saved = new Set(await kv.get(key) || []);
+    const lines = o.pick.lines.sort(sortCode), key = 'pack:' + o.pick.id, saved = new Set(await kv.get(key) || []), cells = await kv.get(key + ':ort') || {};
+    // Mit Lagerplan: zuerst der kürzeste Weg ab dem Feld, auf dem man beim letzten Halt stand, darunter das Gepackte
+    let way = null, last = null;
+    const plan = () => { const packed = [...saved].map(x => lines.find(l => l.id === x)).filter(Boolean).reverse(), rest = lines.filter(l => !saved.has(l.id)); last = packed[0] ? packed[0].from_loc : null; way = X.way(rest, last, o.pick.to_loc, packed[0] && cells[packed[0].id]); if (way) lines.splice(0, lines.length, ...rest.sort(way.sort), ...packed); };
     const open = () => lines.filter(l => !saved.has(l.id)), save = () => kv.set(key, [...saved]);
     const cards = () => { const now = open()[0]; return lines.map(l => `<div class="pick ${saved.has(l.id) ? 'done' : l === now ? 'now' : ''}"><div class="pick-head"><span class="loc">${esc(l.from_code)}</span><span class="qty">${esc(unit(l.qty_units, l))}</span></div><p><b>${esc(l.name)}</b><br><span class="muted">${esc([l.sku, l.batch && 'Charge ' + l.batch, l.best_before && 'MHD ' + fmtD(l.best_before)].filter(Boolean).join(' · '))}</span></p><div class="btns"><button class="btn" type="button" data-a="tick" data-id="${l.id}">${saved.has(l.id) ? 'Doch nicht gepackt' : 'Gepackt'}</button></div></div>`).join(''); };
-    const show = () => { $('#lines').innerHTML = cards(); $('#rest').textContent = open().length ? `Noch ${open().length} von ${lines.length}` : 'Alles gepackt'; $('#fin').hidden = open().length > 0; $('#sc').hidden = !open().length; };
-    const done = async l => { saved.add(l.id); await save(); show(); };
-    const finish = async () => { await book('pick', { order_id: id, line_ids: lines.map(l => l.id) }, `${o.no} gepackt`); await kv.del(key); go('#auftrag/' + id); };
+    const show = () => { plan(); $('#way').innerHTML = way ? X.wayCard(way, last) : ''; $('#lines').innerHTML = cards(); $('#rest').textContent = open().length ? `Noch ${open().length} von ${lines.length}` : 'Alles gepackt'; $('#fin').hidden = open().length > 0; $('#sc').hidden = !open().length; };
+    const done = async l => { const c = way && way.cellOf(l.from_loc); if (c) { cells[l.id] = c; await kv.set(key + ':ort', cells); } saved.add(l.id); await save(); show(); };
+    const finish = async () => { await book('pick', { order_id: id, line_ids: lines.map(l => l.id) }, `${o.no} gepackt`); await kv.del(key); await kv.del(key + ':ort'); go('#auftrag/' + id); };
     const sayLine = l => `Platz ${l.from_code.split('').join(' ')}. ${unit(l.qty_units, l)} ${l.name}${l.batch ? `. Charge ${l.batch.split('').join(' ')}` : ''}.`;
     // Prüft einen gescannten Karton gegen die Packliste: Artikel, dann Charge
     const check = async code => {
@@ -339,7 +345,7 @@ const V = {
       await done(l);
       return open().length ? { good: true, text: `Richtig: ${unit(l.qty_units, l)} ${l.name}. Noch ${open().length}.` } : { close: true, good: true };
     };
-    return { title: 'Packen', sub: `${o.no} · ${o.customer.name}`, tab: 'start', html: `<p style="margin-bottom:12px"><span class="tag" id="rest"></span> <span class="muted">Bereitstellen auf ${esc(o.pick.to_code)}</span></p><button class="btn primary big" id="sc" type="button" data-a="scan" style="margin-bottom:12px">${ic('scan')}Karton scannen</button><button class="btn primary big" id="fin" type="button" data-a="fin" style="margin-bottom:12px" hidden>Packen abschließen</button><div id="lines"></div>`,
+    return { title: 'Packen', sub: `${o.no} · ${o.customer.name}`, tab: 'start', html: `<p style="margin-bottom:12px"><span class="tag" id="rest"></span> <span class="muted">Bereitstellen auf ${esc(o.pick.to_code)}</span></p><button class="btn primary big" id="sc" type="button" data-a="scan" style="margin-bottom:12px">${ic('scan')}Karton scannen</button><button class="btn primary big" id="fin" type="button" data-a="fin" style="margin-bottom:12px" hidden>Packen abschließen</button><div id="way"></div><div id="lines"></div>`,
       mount: show,
       on: { scan: () => scanInto('Karton prüfen', check), fin: async el => { el.disabled = true; try { await finish(); } catch (e) { toast(e.message, 7000); el.disabled = false; } },
         tick: async el => { const l = lines.find(x => x.id === el.dataset.id); if (saved.has(l.id)) { saved.delete(l.id); await save(); show(); } else await done(l); } },
@@ -512,7 +518,7 @@ const V = {
     let t = null; try { t = await api('GET', '/api/app/time?month=' + month); } catch (e) { if (!e.offline) throw e; }
     entries = new Map(); if (t) for (const d of t.days) for (const e of d.entries) entries.set(e.id, e);
     return { title: 'Meine Zeit', live: true, html: clockCard(h.time) + `<div class="pick-head" style="margin:18px 0 8px"><a class="btn" href="#zeit/${shift(-1)}" aria-label="Voriger Monat">${ic('back')}</a><b>${new Date(y, m - 1, 1).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' })}</b>${month < cur ? `<a class="btn" href="#zeit/${shift(1)}" aria-label="Nächster Monat">${ic('next')}</a>` : '<span style="width:62px"></span>'}</div>
-      ${t ? `<div class="card clock"><span>Gearbeitet</span><b class="num">${hm(t.workMs)} Std.</b></div>${t.days.map(d => `<div class="list"><div class="row"><div><b>${new Date(d.day + 'T12:00').toLocaleDateString('de-DE', { weekday: 'long', day: '2-digit', month: '2-digit' })}</b><small>Pause ${hm(d.breakMs)}${d.corrected ? ' · korrigiert' : ''}</small>${d.hints.map(x => `<small style="color:var(--warn)">${esc(x)}</small>`).join('')}</div><b class="num">${hm(d.workMs)}</b></div>${d.entries.map(e => `<a class="row" href="#zeit-eintrag/${e.id}/${encodeURIComponent(e.started_at)}/${encodeURIComponent(e.ended_at || '')}"><div class="num">${fmtT(e.started_at)} bis ${e.ended_at ? fmtT(e.ended_at) : 'jetzt'}</div>${ic('next')}</a>`).join('')}</div>`).join('') || '<p class="muted">Keine Zeiten in diesem Monat.</p>'}` : '<p class="muted">Die Übersicht braucht Internet. Kommen, Pause und Gehen funktionieren trotzdem.</p>'}
+      ${t ? `<div class="card clock"><span>Gearbeitet</span><b class="num">${hm(t.workMs)} Std.</b></div>${t.days.map(d => `<div class="list"><div class="row"><div><b>${new Date(d.day + 'T12:00').toLocaleDateString('de-DE', { weekday: 'long', day: '2-digit', month: '2-digit' })}</b><small>Pause ${hm(d.breakMs)}${d.corrected ? ' · korrigiert' : ''}</small>${d.hints.map(x => `<small style="color:var(--warn)">${esc(x)}</small>`).join('')}</div><b class="num">${hm(d.workMs)}</b></div>${d.entries.map(e => `<a class="row" href="#zeit-eintrag/${e.id}/${encodeURIComponent(e.started_at)}/${encodeURIComponent(e.ended_at || '')}"><div class="num">${fmtT(e.started_at)} bis ${e.ended_at ? fmtT(e.ended_at) : 'jetzt'}${e.start_via || e.end_via ? `<br><small class="muted">${esc([...new Set([e.start_via, e.end_via].filter(Boolean))].join(', '))}</small>` : ''}</div>${ic('next')}</a>`).join('')}</div>`).join('') || '<p class="muted">Keine Zeiten in diesem Monat.</p>'}` : '<p class="muted">Die Übersicht braucht Internet. Kommen, Pause und Gehen funktionieren trotzdem.</p>'}
       <div class="btns"><a class="btn" href="#zeit-eintrag">Zeit nachtragen</a>${owner() ? `<a class="btn" href="#zeit-team/${month}">Zeiten aller</a>` : ''}</div>` };
   },
   'zeit-eintrag'(id = '', from = '', to = '', uid = '', name = '') {
@@ -527,7 +533,7 @@ const V = {
   async 'zeit-team'(month, uid, name) {
     if (uid) {
       const t = await api('GET', `/api/app/time?month=${month}&user=${uid}`); entries = new Map(t.days.flatMap(d => d.entries.map(e => [e.id, e])));
-      return { title: name, sub: month, tab: 'zeit', html: `<div class="card clock"><span>Gearbeitet</span><b class="num">${hm(t.workMs)} Std.</b></div>${t.days.map(d => `<h2>${fmtD(d.day)} · ${hm(d.workMs)}</h2>${d.hints.map(x => `<p class="small" style="color:var(--warn)">${esc(x)}</p>`).join('')}${list(d.entries.map(e => row(`#zeit-eintrag/${e.id}/${encodeURIComponent(e.started_at)}/${encodeURIComponent(e.ended_at || '')}/${uid}/${encodeURIComponent(name)}`, `${fmtT(e.started_at)} bis ${e.ended_at ? fmtT(e.ended_at) : 'jetzt'}`, e.note)))}`).join('')}<div class="btns"><a class="btn" href="#zeit-eintrag////${uid}/${encodeURIComponent(name)}">Zeit nachtragen</a></div>` };
+      return { title: name, sub: month, tab: 'zeit', html: `<div class="card clock"><span>Gearbeitet</span><b class="num">${hm(t.workMs)} Std.</b></div>${t.days.map(d => `<h2>${fmtD(d.day)} · ${hm(d.workMs)}</h2>${d.hints.map(x => `<p class="small" style="color:var(--warn)">${esc(x)}</p>`).join('')}${list(d.entries.map(e => row(`#zeit-eintrag/${e.id}/${encodeURIComponent(e.started_at)}/${encodeURIComponent(e.ended_at || '')}/${uid}/${encodeURIComponent(name)}`, `${fmtT(e.started_at)} bis ${e.ended_at ? fmtT(e.ended_at) : 'jetzt'}`, [...new Set([e.start_via, e.end_via, e.note].filter(Boolean))].join(' · '))))}`).join('')}<div class="btns"><a class="btn" href="#zeit-eintrag////${uid}/${encodeURIComponent(name)}">Zeit nachtragen</a></div>` };
     }
     const { people } = await api('GET', '/api/app/time/team?month=' + month);
     return { title: 'Zeiten aller', sub: month, tab: 'zeit', html: list(people.map(p => row(`#zeit-team/${month}/${p.id}/${encodeURIComponent(p.name)}`, p.name, [{ arbeit: 'arbeitet gerade', pause: 'in der Pause', frei: 'nicht eingestempelt' }[p.state], p.hints && `${p.hints} ${p.hints === 1 ? 'Tag' : 'Tage'} mit Hinweis`].filter(Boolean).join(' · '), `<b class="num">${hm(p.workMs)}</b>`))) + `<div class="btns"><a class="btn" href="/api/app/time/team.csv?month=${month}" download>Als Tabelle laden</a></div>` };
@@ -542,14 +548,15 @@ const V = {
   async mehr() {
     const cos = S.me ? S.me.companies : [], push = await Push.state();
     const toggle = (a, on, t, s) => `<label class="row"><div><b>${t}</b><small>${s}</small></div><input type="checkbox" data-t="${a}" ${on ? 'checked' : ''}></label>`;
-    return { title: 'Mehr', html: `<div class="list">${push.can ? toggle('push', push.on, 'Benachrichtigungen', 'Neue Aufträge, Schäden und Abweichungen') : `<div class="row"><div><b>Benachrichtigungen</b><small>${push.why}</small></div></div>`}
-      ${Voice.can ? toggle('voice', Voice.on(), 'Sprachbefehle', 'Hände frei, zum Beispiel beim Packen. Braucht Internet.') : '<div class="row"><div><b>Sprachbefehle</b><small>Dieser Browser kann keine Spracherkennung. Auf Android geht es mit Chrome, auf dem iPhone mit Safari.</small></div></div>'}</div>
+    return { title: 'Mehr', html: `<div class="list">${push.can ? toggle('push', push.on, 'Benachrichtigungen', 'Neue Aufträge, Schäden, Abweichungen und Chat') : `<div class="row"><div><b>Benachrichtigungen</b><small>${push.why}</small></div></div>`}
+      ${Voice.can ? toggle('voice', Voice.on(), 'Sprachbefehle', 'Hände frei, zum Beispiel beim Packen. Braucht Internet.') : '<div class="row"><div><b>Sprachbefehle</b><small>Dieser Browser kann keine Spracherkennung. Auf Android geht es mit Chrome, auf dem iPhone mit Safari.</small></div></div>'}${X.aiRow(toggle)}</div>
+      ${X.more()}
       ${installed() ? '' : `<div class="card"><b>Auf den Startbildschirm</b><p class="muted">${installer ? 'Dann öffnet sich die App wie jede andere.' : /iPhone|iPad/.test(navigator.userAgent) ? 'In Safari auf „Teilen“ tippen, dann „Zum Home-Bildschirm“.' : 'Im Browser-Menü „App installieren“ oder „Zum Startbildschirm hinzufügen“ wählen.'}</p>${installer ? '<div class="btns"><button class="btn primary" type="button" data-a="install">App installieren</button></div>' : ''}</div>`}
       ${list([row('#warteschlange', 'Noch nicht gesendet', '', S.queue.length ? `<span class="tag warn">${S.queue.length}</span>` : ''), row('#fotos', 'Fotos'), `<a class="row" target="_blank" href="/etiketten"><div><b>Etiketten drucken</b><small>QR-Codes für Regale und Artikel</small></div>${ic('next')}</a>`, `<a class="row" target="_blank" href="/"><div><b>Büro-Ansicht öffnen</b></div>${ic('next')}</a>`])}
       ${cos.length > 1 ? `<label for="co">Firma</label><select id="co">${cos.map(c => `<option value="${c.id}" ${c.id === S.home.company.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
       <div class="btns"><button class="btn danger" type="button" data-a="out">Abmelden</button></div><p class="muted small" style="margin-top:14px">Angemeldet als ${esc(S.home.user.email)}</p>`,
       mount(root) {
-        $$('[data-t]', root).forEach(i => { i.onchange = async () => { i.disabled = true; try { if (i.dataset.t === 'push') await (i.checked ? Push.enable() : Push.off()); else await Voice.set(i.checked); } catch (e) { toast(e.message, 6000); } draw(); }; });
+        $$('[data-t]', root).forEach(i => { i.onchange = async () => { i.disabled = true; try { if (i.dataset.t === 'push') await (i.checked ? Push.enable() : Push.off()); else if (i.dataset.t === 'photoAi') await X.setAi(i.checked); else await Voice.set(i.checked); } catch (e) { toast(e.message, 6000); } draw(); }; });
         const co = $('#co', root); if (co) co.onchange = async () => { try { if (Push.isOn()) await Push.off(true); await api('POST', '/api/session/company', { companyId: co.value }); await st.login(); toast(S.home.company.name); go('#start'); } catch (e) { toast(e.message); draw(); } };
       },
       on: { out: logout, install: async () => { installer.prompt(); await installer.userChoice; installer = null; draw(); } } };
@@ -560,6 +567,8 @@ const V = {
     return { title: 'Team', html: '<div id="team"></div>', mount: () => window.CosTeam.render($('#team'), { api, me: { id: S.home.user.id, name: S.home.user.name }, role: S.home.role, company: { id: S.home.company.id, name: S.home.company.name }, toast }) };
   },
 };
+const X = CosExtras({ st, S, kv, api, $, $$, esc, ic, row, list, field, err, toast, sheet, ask, go, draw, book, owner, unit, fmtD, fmtT, clockCard, current: () => view && view.name });
+Object.assign(V, X.V);
 let entries = new Map();
 function chooser(target) {
   const i = $('#cq'); let t; i.focus();
