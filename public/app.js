@@ -274,7 +274,7 @@ function showMail(o) {
 /* ---------- Website ---------- */
 function vWebsite() {
   const url = `${location.origin}/f/${S.company.public_key}`;
-  const embed = `<iframe src="${url}" style="width:100%;min-height:720px;border:0" title="Anfrage an ${S.company.name}"></iframe>`;
+  const embed = `<iframe src="${url}" style="width:100%;min-height:720px;border:0" title="Anfrage an ${esc(S.company.name)}"></iframe>`;
   return `${banner()}<div class="grid c21">
   <div class="browser"><div class="chrome"><i></i><i></i><i></i><span class="url">${esc(url)}</span></div>
     <iframe class="frame" src="/f/${esc(S.company.public_key)}" title="Anfrageformular"></iframe></div>
@@ -399,8 +399,17 @@ function vKonto() {
 }
 
 /* ---------- Administration ---------- */
-let ADMIN = null;
-async function loadAdmin() { ADMIN = (await api("GET", "/api/admin/companies")).companies; render(); }
+let ADMIN = null, BACKUP = {};
+async function loadAdmin() { const [c, b] = await Promise.all([api("GET", "/api/admin/companies"), api("GET", "/api/admin/backup")]); BACKUP = b.backup; ADMIN = c.companies; render(); }
+function backupCard() {
+  const when = b => b?.last_ok ? `zuletzt erfolgreich am ${fmtD(b.last_ok)} um ${fmtT(b.last_ok)} Uhr` : "noch nie erfolgreich";
+  const row = (kind, name, none) => {
+    const b = BACKUP[kind], [cls, txt] = !b ? ["warn", none] : !b.ok ? ["crit", "Fehler"] : b.overdue ? ["crit", "Überfällig"] : ["green", "In Ordnung"];
+    return `<tr><td><b style="font-weight:500">${name}</b><br><span class="pill ${cls}">${txt}</span></td><td class="muted">${b ? esc(when(b)) : ""}${b?.info ? `<br>${esc(b.info)}` : ""}</td></tr>`;
+  };
+  return `<div class="card"><h2>Datensicherung</h2><p class="hint">Läuft jede Nacht um 2 Uhr von selbst</p><div class="tbl-wrap"><table><tbody>
+  ${row("lokal", "Auf diesem Server", "Noch kein Lauf")}${row("extern", "Außerhalb des Servers", "Nicht eingerichtet")}${row("probe", "Probe-Wiederherstellung", "Noch kein Lauf")}</tbody></table></div></div>`;
+}
 function vAdmin() {
   if (!ADMIN) { loadAdmin().catch(e => toast(e.message)); return `<div class="empty">Wird geladen …</div>`; }
   return adminTable();
@@ -410,7 +419,7 @@ function adminTable() {
   <div class="tbl-wrap"><table><thead><tr><th>Firma</th><th>Ort</th><th>Inhaber</th><th class="r">Zugänge</th><th class="r">Kunden</th><th>Angelegt</th><th></th></tr></thead><tbody>
   ${ADMIN.map(c => `<tr><td><b style="font-weight:500">${esc(c.name)}</b>${c.is_demo ? ` <span class="pill warn">Beispiel</span>` : ""}</td><td>${esc(c.city)}</td><td class="muted">${esc(c.owners || "–")}</td><td class="r num">${c.users}</td><td class="r num">${c.customers}</td><td class="num muted">${fmtD(c.created_at)}</td>
   <td class="r"><div class="row-actions"><button class="btn small" type="button" data-open-co="${c.id}">Öffnen</button><button class="btn small danger" type="button" data-del-co="${c.id}">Löschen</button></div></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Firmen.</td></tr>`}
-  </tbody></table></div><p class="note">Als Administrator kannst du jede Firma öffnen, zum Beispiel um bei der Einrichtung zu helfen. Das steht dann im Änderungsprotokoll der Firma.</p></div>`;
+  </tbody></table></div><p class="note">Als Administrator kannst du jede Firma öffnen, zum Beispiel um bei der Einrichtung zu helfen. Das steht dann im Änderungsprotokoll der Firma.</p></div>${backupCard()}`;
 }
 function addCompanyDialog(presets) {
   modal(`<header><div><h2>Firma mit Inhaber anlegen</h2><div class="muted" style="font-size:12.5px">Der Inhaber bekommt ein Startpasswort und richtet den Rest selbst ein</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>

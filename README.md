@@ -4,7 +4,7 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 
 ## Was es kann
 
-- **Anmeldung** mit eigener E-Mail und eigenem Passwort. Beim ersten Login muss das Startpasswort ersetzt werden. Zwei-Faktor-Anmeldung mit Authenticator-App ist möglich. Nach 5 falschen Versuchen ist der Zugang 15 Minuten gesperrt.
+- **Anmeldung** mit eigener E-Mail und eigenem Passwort. Beim ersten Login muss das Startpasswort ersetzt werden. Zwei-Faktor-Anmeldung mit Authenticator-App ist möglich. Nach 5 falschen Versuchen ist 15 Minuten Pause.
 - **Rollen:**
   - Der Administrator legt Firmen und Inhaber-Zugänge an.
   - Der Inhaber verwaltet Team, Firmendaten, Preise und Automatisierungen.
@@ -101,21 +101,33 @@ Die SMTP-Angaben eines Anbieters in die `.env` eintragen, z. B. Brevo, Mailjet o
 ## Datensicherung
 
 - Der Dienst `backup` sichert die Datenbank jede Nacht um 2 Uhr nach `./backups/` und behält 30 Tage.
-- Für eine Kopie außer Haus sollte `./backups/` zusätzlich gesichert werden, z. B. mit restic auf eine Hetzner Storage Box.
+- Zusätzlich lässt sich eine **verschlüsselte Kopie außerhalb des Servers** einschalten (restic auf eine Hetzner Storage Box). Aufbewahrt werden 14 Tage, 8 Wochen und 6 Monate.
+- Einmal je Woche spielt der Dienst die letzte Kopie zur Probe in eine Wegwerf-Datenbank zurück und prüft sie.
+- Unter „Administration“ steht, wann die letzte Sicherung und die letzte Probe gelungen sind.
+
+**Kopie außerhalb des Servers einrichten** (einmalig, die Storage Box BX11 mit 1 TB kostete im Dezember 2026 3,20 € netto im Monat):
+
+1. In der Hetzner Console eine Storage Box bestellen und dort „SSH-Support“ einschalten. Automatische Snapshots ebenfalls einschalten: Sie schützen die Kopien, falls jemand den Server übernimmt und dort löscht.
+2. Auf dem Server `bash deploy/sicherung-einrichten.sh u123456` ausführen (Benutzername der Storage Box) und deren Passwort eingeben.
+3. Den angezeigten Wiederherstellungsschlüssel im Passwort-Manager speichern. Ohne ihn kann niemand die Kopie öffnen.
 
 **Wiederherstellen:**
 
 ```bash
-docker compose stop app
-docker compose exec -T db pg_restore -U cos -d cos --clean --if-exists < backups/cos-JJJJ-MM-TT-HHMM.dump
-docker compose start app
+bash deploy/wiederherstellen.sh                              # Sicherungen anzeigen
+bash deploy/wiederherstellen.sh cos-2026-12-22-020000.dump   # Datei aus ./backups
+bash deploy/wiederherstellen.sh extern                       # neueste Kopie von außerhalb
+bash deploy/wiederherstellen.sh extern:1a2b3c4d              # bestimmte Kopie von außerhalb
 ```
+
+Der bisherige Stand bleibt als Datenbank `cos_alt_…` erhalten. Ist alles in Ordnung, diese alte Kopie löschen: `docker compose exec db dropdb -U cos cos_alt_…`. Nach einer Wiederherstellung müssen Löschungen nach Art. 17 DSGVO, die nach dem Zeitpunkt der Sicherung erfolgt sind, erneut ausgeführt werden.
+
+**Der Server ist ganz weg:** neuen Server wie oben einrichten, `deploy/sicherung-einrichten.sh` mit derselben Storage Box ausführen und den gespeicherten Schlüssel eingeben. Das Skript zeigt dann alle Kopien. Die letzte vor dem Ausfall mit `deploy/wiederherstellen.sh extern:<ID>` zurückspielen, nicht einfach die neueste, denn der neue Server sichert sich auch schon.
 
 ## Aktualisieren
 
 ```bash
-git pull            # oder neue Version entpacken
-docker compose up -d --build
+bash deploy/aktualisieren.sh   # sichert, holt die neue Version, startet neu
 ```
 
 Datenbank-Änderungen laufen beim Start automatisch (`db/*.sql`, jede Datei genau einmal).
@@ -130,9 +142,13 @@ docker compose exec app node src/cli.js reset-password name@firma.de         # S
 ## Sicherheit
 
 - Passwörter werden mit scrypt gehasht. Sitzungen liegen nur als Hash in der Datenbank. Das Cookie ist `HttpOnly`, `Secure` und `SameSite=Strict`.
+- Passwort raten: Nach 5 falschen Versuchen ist der Absender für diesen Zugang 15 Minuten gesperrt, andere kommen weiter hinein. Nach 50 Versuchen von verschiedenen Absendern ist der Zugang selbst 15 Minuten gesperrt. Falsche Zwei-Faktor-Codes sind ebenso begrenzt, und jeder Code gilt nur einmal.
+- Die Anmeldung verrät nicht, ob es eine E-Mail-Adresse gibt.
 - Ändernde Anfragen brauchen einen eigenen Header (Schutz gegen CSRF). Content-Security-Policy, HSTS und X-Frame-Options sind gesetzt.
-- Jede Abfrage ist auf die Firma der Sitzung beschränkt. Das prüft der Test `test/flow.test.js`.
-- Die Datenbank ist nur im internen Docker-Netz erreichbar.
+- Jede Abfrage ist auf die Firma der Sitzung beschränkt. Das prüfen die Tests `test/flow.test.js` und `test/sicherheit.test.js`.
+- Öffnet der Administrator eine fremde Firma, steht das in deren Änderungsprotokoll.
+- Die Datenbank ist nur im internen Docker-Netz erreichbar, das keinen Weg ins Internet hat. Die Container laufen ohne besondere Rechte.
+- `bash deploy/server-absichern.sh` richtet den Server ein: Sperre bei falschen SSH-Passwörtern, automatische Sicherheitsupdates, Firewall, Dateirechte. Mit `--nur-schluessel` ist SSH danach nur noch mit hinterlegtem Schlüssel möglich. Das greift erst, wenn sich root in den letzten 7 Tagen einmal mit Schlüssel angemeldet hat.
 
 ## Entwicklung
 
