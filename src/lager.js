@@ -380,7 +380,8 @@ async function confirmDelivery(c, ctx, dnId, f) {
   const d = await ops.getDoc(c, co.id, dn.order_id);
   await audit(c, ctx, `Zustellung ${dn.no} bestätigt${bad.length ? `, Abweichung: ${devTxt}` : ''}`);
   await log(c, ctx, null, `${d.no} zugestellt: Der Kunde hat die Ware laut ${dn.no} angenommen${bad.length ? `. Abweichung zu klären: ${devTxt}` : ''}`, true);
-  return { repeated: false, deviation: bad.length ? 'offen' : '', message: bad.length ? `${d.no} ist zugestellt. Die Abweichung muss das Büro klären, bevor eine Rechnung entsteht.` : `${d.no} ist als zugestellt bestätigt.` };
+  const bill = bad.length ? '' : await ops.invoiceDelivered(c, ctx, d.id);
+  return { repeated: false, deviation: bad.length ? 'offen' : '', message: bad.length ? `${d.no} ist zugestellt. Die Abweichung muss das Büro klären, bevor eine Rechnung entsteht.` : `${d.no} ist als zugestellt bestätigt.${bill ? ' ' + bill : ''}` };
 }
 
 // Büro klärt Bruch oder Fehlmenge; erst danach ist die Rechnung möglich
@@ -395,7 +396,8 @@ async function clearDeviation(c, ctx, dnId, f) {
     [dn.id, [dn.deviation_note, `Geklärt: ${note}`].filter(Boolean).join('\n'), ctx.user ? ctx.user.id : null]);
   await audit(c, ctx, `Abweichung zu ${dn.no} geklärt`);
   await log(c, ctx, null, `Abweichung zu ${dn.no} geklärt. Die Rechnung ist jetzt möglich`, true);
-  return { repeated: false, message: `Abweichung zu ${dn.no} ist geklärt. Die Rechnung ist jetzt möglich.` };
+  const bill = await ops.invoiceDelivered(c, ctx, dn.order_id);
+  return { repeated: false, message: `Abweichung zu ${dn.no} ist geklärt. ${bill || 'Die Rechnung ist jetzt möglich.'}` };
 }
 
 // ---------- Rückruf: woher kam eine Charge, wer hat sie bekommen, was liegt noch da ----------

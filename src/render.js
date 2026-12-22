@@ -1,6 +1,7 @@
 'use strict';
 // Serverseitig erzeugte Seiten: Beleg zum Drucken/PDF und öffentliches Anfrageformular.
-const { eur, fmtD, taxes } = require('./ops');
+const { eur, fmtD, taxes, invoiceGaps } = require('./ops');
+const M = require('./mahnung');
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const words = s => String(s).split(' ').map(w => `<span>${esc(w)}</span>`).join(' '); // Belegnummern nicht am Bindestrich trennen
@@ -15,12 +16,7 @@ function renderDocument(co, d, cu, docLines) {
   const title = `${d.type} ${d.no}`;
   const addrCo = [co.street, [co.zip, co.city].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
   const isInvoice = d.type === 'Rechnung', isStorno = d.type === 'Storno';
-  const missing = [];
-  if (isInvoice) {
-    if (!co.street || !co.zip || !co.city) missing.push('Anschrift der Firma');
-    if (!co.tax_no && !co.vat_id) missing.push('Steuernummer oder USt-IdNr.');
-    if (!cu.street && !cu.city) missing.push('Anschrift des Kunden');
-  }
+  const missing = isInvoice ? invoiceGaps(co, cu) : [];
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} – ${esc(co.name)}</title><link rel="stylesheet" href="/print.css"></head><body>
 <div class="bar noprint"><a href="/#belege">← Zurück</a><button type="button" id="printBtn">Drucken oder als PDF sichern</button></div>
@@ -177,6 +173,16 @@ async function renderWarehouseDoc(db, co, kind, id) {
     { meta: [['Interner Beleg', 'nicht für den Kunden'], ['Tour', esc(dn.tour)], ...refMeta(d)] });
 }
 
+// Zahlungserinnerung oder Mahnung als Brief
+function dunningPage(co, d, cu, x) {
+  const t = M.text(co, d, cu, x);
+  const addr = [cu.name, cu.contact !== cu.name && cu.contact, cu.street, [cu.zip, cu.city].filter(Boolean).join(' ')].filter(Boolean).map(esc).join('<br>');
+  return sheet(co, t.title, `<p>${esc(t.greeting)}</p><p>${esc(t.intro)}</p>
+    <table class="items"><tbody>${t.rows.map(([k, v], i) => `<tr${i && i === t.rows.length - 1 ? ' class="sum"' : ''}><td>${esc(k)}</td><td class="r">${eur(v)}</td></tr>`).join('')}</tbody></table>
+    <p>${esc(t.pay)}</p><p>${esc(t.outro)}</p><p>Mit freundlichen Grüßen<br>${esc(co.name)}</p>`,
+  { addr, back: '/#belege', meta: [['Datum', fmtD(x.created_at)], ['Kundennummer', esc(cu.no)], ['Rechnung', esc(d.no)]] });
+}
+
 // Rückrufliste zu einer Charge: Empfänger, Restbestand, Herkunft
 function chargePage(co, t) {
   const n = (unit, x) => `${num(x)} ${esc(unitTxt(unit, x))}`;
@@ -191,4 +197,4 @@ function chargePage(co, t) {
   { meta: [['Stand', fmtDT(new Date())], ['MHD', best || '–'], ['Belieferte Kunden', String(new Set(t.shipped.map(r => r.customer_no || r.customer)).size)]] });
 }
 
-module.exports = { chargePage, renderWarehouseDoc, renderDocument, renderPublicForm, esc };
+module.exports = { chargePage, dunningPage, renderWarehouseDoc, renderDocument, renderPublicForm, esc };

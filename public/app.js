@@ -49,6 +49,8 @@ const custName = id => cust(id)?.name || "Gelöschter Kunde";
 const flowOn = id => S.flowsOn[id] !== false;
 const FLOWS = () => S.catalog.flows;
 const PRESETS = () => S.catalog.presets;
+const DUN = ["", "Zahlungserinnerung", "1. Mahnung", "2. Mahnung"];
+const openOf = b => Math.max(0, Math.round((b.gross - b.paid) * 100) / 100);
 const isOverdue = b => b.type === "Rechnung" && b.status === "offen" && b.due && now() > D(b.due);
 // Positionen eines Belegs; ältere Belege haben nur die eine Leistung im Kopf.
 const linesOf = b => b.lines?.length ? b.lines : [{ pos: 1, article_id: b.article_id, service: b.service, unit: b.unit, qty: b.qty, price: b.price, amount: b.amount, vat_rate: b.vat_rate }];
@@ -66,7 +68,9 @@ function finishBlock(b) {
 function decisions() {
   const out = [];
   S.documents.filter(b => b.type === "Angebot" && b.status === "Entwurf").forEach(b => out.push({ kind: "offer", b }));
-  S.documents.filter(b => b.type === "Rechnung" && b.status === "offen" && daysSince(b.date) >= 28 && !b.second_dun).forEach(b => out.push({ kind: "dun", b }));
+  S.documents.filter(b => S.billable.includes(b.id)).forEach(b => out.push({ kind: "bill", b }));
+  // Zahlungserinnerungen gehen von selbst raus; nur ohne E-Mail-Adresse braucht es einen Brief
+  S.documents.filter(b => b.dun_next > 1 || (b.dun_next === 1 && !cust(b.customer_id)?.email)).forEach(b => out.push({ kind: "dun", b }));
   return out;
 }
 
@@ -106,7 +110,8 @@ const stageLabel = s => ({ Lead: "Anfrage", Angebot: "Angebot", Auftrag: "Auftra
 const stagePill = s => `<span class="pill ${s === "Lead" ? "blue" : s === "Angebot" ? "warn" : s === "Auftrag" ? "" : "green"}">${stageLabel(s)}</span>`;
 function docPill(b) {
   if (b.status === "Entwurf") return `<span class="pill blue">Wartet auf Freigabe</span>`;
-  if (isOverdue(b)) return `<span class="pill crit">Überfällig ${daysSince(b.due)} T${b.second_dun ? " · 2. Mahnung" : b.reminded ? " · erinnert" : ""}</span>`;
+  if (isOverdue(b)) return `<span class="pill crit">Überfällig ${daysSince(b.due)} T${b.dun_hold ? " · Mahnstopp" : b.reminded ? " · " + (b.reminded === 1 ? "erinnert" : DUN[b.reminded]) : ""}</span>${b.paid > 0 ? `<br><span class="muted">${eur2(openOf(b))} offen</span>` : ""}`;
+  if (b.type === "Rechnung" && b.status === "offen" && b.paid > 0) return `<span class="pill warn">Teilweise bezahlt</span><br><span class="muted">${eur2(openOf(b))} offen</span>`;
   const m = { abgelehnt: "crit", gesendet: "warn", angenommen: "green", bezahlt: "green", offen: "", "in Arbeit": "", erledigt: "green", storniert: "crit" };
   return `<span class="pill ${m[b.status] || ""}">${esc(b.status[0].toUpperCase() + b.status.slice(1))}</span>`;
 }
@@ -118,7 +123,11 @@ function docAction(b) {
     const why = finishBlock(b);
     x.push(why ? `<span class="why">${why}</span>` : `<button class="btn small" data-act="finish" data-id="${b.id}" type="button">Erledigt</button>`);
   }
-  if (b.type === "Rechnung" && b.status === "offen") x.push(`<button class="btn small" data-act="pay" data-id="${b.id}" type="button">Zahlung buchen</button>`);
+  if (b.type === "Rechnung" && b.status === "offen") {
+    if (b.dun_next) x.push(`<button class="btn small primary" data-dun="${b.id}" type="button">${DUN[b.dun_next]}</button>`);
+    x.push(`<button class="btn small" data-inv="${b.id}" type="button">Zahlung buchen</button>`);
+  }
+  if (b.type === "Rechnung" && b.status === "bezahlt") x.push(`<button class="btn small" data-inv="${b.id}" type="button">Zahlungen</button>`);
   if (b.type === "Auftrag" && wareOf(b).length) x.push(`<button class="btn small" data-ship="${b.id}" type="button">Versand</button>`);
   x.push(`<a class="btn small" href="/doc/${b.id}" target="_blank" rel="noopener">Ansehen</a>`);
   return x.join(" ");
@@ -165,7 +174,7 @@ function vCockpit() {
   return `${banner()}${guide()}
   <div class="grid k4">
     <div class="card kpi"><div class="label">Umsatz ${n.toLocaleDateString("de-DE", { month: "long" })} (netto)</div><div class="val num">${eur(m)}</div><div class="delta">Vormonat ${eur(prev)}</div></div>
-    <div class="card kpi"><div class="label">Offene Rechnungen</div><div class="val num">${eur(open.reduce((a, b) => a + b.gross, 0))}</div><div class="delta ${overdue.length ? "bad" : ""}">${open.length} offen, ${overdue.length} überfällig</div></div>
+    <div class="card kpi"><div class="label">Offene Rechnungen</div><div class="val num">${eur(open.reduce((a, b) => a + openOf(b), 0))}</div><div class="delta ${overdue.length ? "bad" : ""}">${open.length} offen, ${overdue.length} überfällig</div></div>
     <div class="card kpi"><div class="label">Neue Anfragen, 30 Tage</div><div class="val num">${leads30}</div><div class="delta up">${S.customers.length} Kunden insgesamt</div></div>
     <div class="card kpi"><div class="label">Abschlussquote</div><div class="val num">${offers.length ? Math.round(won / offers.length * 100) + " %" : "–"}</div><div class="delta">${won} von ${offers.length} Angeboten angenommen</div></div>
   </div>
@@ -174,7 +183,8 @@ function vCockpit() {
     <div class="card"><h2>Braucht deine Entscheidung</h2><p class="hint">Alles andere erledigt das System</p>
       <div class="decide">${dec.length ? dec.slice(0, 4).map(x => x.kind === "offer"
         ? `<div class="item"><div class="grow"><b>Angebot ${esc(x.b.no)} freigeben</b><span>${esc(custName(x.b.customer_id))} · ${esc(x.b.service)} · ${eur(x.b.gross)}</span></div><button class="btn small primary" data-act="release" data-id="${x.b.id}" type="button">Freigeben</button></div>`
-        : `<div class="item"><div class="grow"><b>2. Mahnung für ${esc(x.b.no)}?</b><span>${esc(custName(x.b.customer_id))} · ${eur(x.b.gross)} · ${daysSince(x.b.date)} Tage offen</span></div><button class="btn small" data-act="dun" data-id="${x.b.id}" type="button">Freigeben</button></div>`).join("") + (dec.length > 4 ? `<span class="muted" style="font-size:12.5px">und ${dec.length - 4} weitere unter Angebote & Rechnungen</span>` : "")
+        : x.kind === "bill" ? `<div class="item"><div class="grow"><b>${esc(x.b.no)} berechnen</b><span>${esc(custName(x.b.customer_id))} · zugestellt, noch keine Rechnung</span></div><button class="btn small primary" data-act="finish" data-id="${x.b.id}" type="button">Rechnung erstellen</button></div>`
+        : `<div class="item"><div class="grow"><b>${DUN[x.b.dun_next]} für ${esc(x.b.no)}?</b><span>${esc(custName(x.b.customer_id))} · ${eur2(openOf(x.b))} offen · ${daysSince(x.b.due)} Tage überfällig</span></div><button class="btn small" data-dun="${x.b.id}" type="button">Prüfen</button></div>`).join("") + (dec.length > 4 ? `<span class="muted" style="font-size:12.5px">und ${dec.length - 4} weitere unter Angebote & Rechnungen</span>` : "")
         : `<div class="empty">Nichts zu entscheiden.</div>`}</div></div>
   </div>
   <div class="grid c11">
@@ -240,6 +250,49 @@ function docMore(b) {
   if (b.type === "Angebot" && ["Entwurf", "abgelehnt"].includes(b.status)) return ` <button class="btn small danger" data-act="delete" data-id="${b.id}" type="button">Löschen</button>`;
   if (((b.type === "Rechnung" && b.status === "offen") || (b.type === "Auftrag" && b.status === "in Arbeit" && !(LG?.picks || []).some(p => p.order_id === b.id && p.status !== "offen"))) && isOwner()) return ` <button class="btn small danger" data-act="cancel" data-id="${b.id}" type="button">Stornieren</button>`;
   return "";
+}
+
+/* ---------- Zahlungen und Mahnungen ---------- */
+function invoiceDialog(b) {
+  const off = b.status === "offen", last = b.dunnings[b.dunnings.length - 1], extra = last ? last.fee + last.interest : 0;
+  const row = (k, v) => `<div class="drawer-row"><span>${k}</span><span>${v}</span></div>`;
+  const today = now().toLocaleDateString("sv-SE");
+  modal(`<header><div><h2>${esc(b.no)}</h2><div class="muted">${esc(custName(b.customer_id))} · ${eur2(b.gross)} · fällig ${fmtD(b.due)}</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="iv-err" hidden></p>
+  ${off ? `<div class="fgrid"><label class="fld">Betrag (€)<input id="iv-amount" type="number" min="0.01" step="0.01" inputmode="decimal" value="${openOf(b).toFixed(2)}"></label>
+    <label class="fld">Eingegangen am<input id="iv-date" type="date" max="${today}" value="${today}"></label></div>
+    <p class="note">Offen sind ${eur2(openOf(b))}.${extra > 0 ? ` Dazu wurden ${eur2(extra)} Gebühren und Zinsen angemahnt. Sobald der Rechnungsbetrag da ist, gilt die Rechnung als bezahlt.` : " Ein kleinerer Betrag wird als Teilzahlung gebucht."}</p>` : ""}
+  ${b.payments.length ? `<h2 style="font-size:14px;margin:18px 0 6px">Zahlungen</h2>${b.payments.map(p => row(fmtD(p.paid_at), `${eur2(p.amount)}${isOwner() ? ` <button class="btn small danger" type="button" data-unpay="${p.id}">Zurücknehmen</button>` : ""}`)).join("")}` : ""}
+  ${b.dunnings.length ? `<h2 style="font-size:14px;margin:18px 0 6px">Mahnungen</h2>${b.dunnings.map(x => row(`${DUN[x.level]} · ${fmtD(x.created_at)}`, `${eur2(x.open + x.fee + x.interest)}${x.mailed ? "" : " · als Brief"} <a class="btn small" href="/mahnung/${x.id}" target="_blank" rel="noopener">Ansehen</a>`)).join("")}` : ""}
+  ${off ? `<h2 style="font-size:14px;margin:18px 0 6px">Mahnstopp</h2>${b.dun_hold ? `<p style="margin:0 0 8px">Diese Rechnung wird nicht gemahnt: ${esc(b.dun_hold_note)}</p><button class="btn small" type="button" id="iv-unhold">Mahnstopp aufheben</button>`
+    : `<label class="fld">Grund, zum Beispiel Reklamation oder vereinbarte Ratenzahlung<input id="iv-note" maxlength="300" autocomplete="off"></label><button class="btn small" type="button" id="iv-hold">Nicht mehr mahnen</button>`}` : ""}
+  </div><footer><button class="btn" type="button" data-close>${off ? "Abbrechen" : "Fertig"}</button>${off ? `<button class="btn primary" type="button" id="iv-pay">Zahlung buchen</button>` : ""}</footer>`);
+  const go = fn => async ev => {
+    ev.target.disabled = true;
+    try { const r = await fn(); closeModal(); toast(r.message); await refresh(); } catch (e) { showErr("#iv-err", e.message); ev.target.disabled = false; }
+  };
+  const hold = f => go(() => api("POST", `/api/documents/${b.id}/hold`, f()));
+  $("#iv-pay")?.addEventListener("click", go(() => api("POST", `/api/documents/${b.id}/payment`, { amount: +$("#iv-amount").value, date: $("#iv-date").value })));
+  $("#iv-hold")?.addEventListener("click", hold(() => ({ hold: true, note: $("#iv-note").value })));
+  $("#iv-unhold")?.addEventListener("click", hold(() => ({ hold: false })));
+  document.querySelectorAll("#modalRoot [data-unpay]").forEach(x => x.addEventListener("click", go(() => api("DELETE", `/api/payments/${x.dataset.unpay}`))));
+}
+async function dunDialog(b) {
+  let p;
+  try { p = await api("GET", `/api/documents/${b.id}/dunning`); } catch (e) { toast(e.message); await refresh(); return; }
+  modal(`<header><div><h2>${esc(p.subject)}</h2><div class="muted">${p.to ? `per E-Mail an ${esc(p.to)}` : "keine E-Mail hinterlegt, bitte als Brief schicken"}</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="du-err" hidden></p>${p.warning ? `<div class="banner">${esc(p.warning)}</div>` : ""}<p style="white-space:pre-line;margin:0">${esc(p.body)}</p></div>
+  <footer><button class="btn" type="button" id="du-more">Zahlung buchen oder Mahnstopp</button><button class="btn primary" type="button" id="du-go">${!p.to ? "Freigeben, Brief ansehen" : S.mail && !S.company.is_demo ? "Freigeben und senden" : "Freigeben, in den Postausgang"}</button></footer>`);
+  $("#du-more").addEventListener("click", () => invoiceDialog(b));
+  $("#du-go").addEventListener("click", async ev => {
+    ev.target.disabled = true;
+    try {
+      const r = await api("POST", `/api/documents/${b.id}/dunning`, { level: p.level });
+      closeModal(); await refresh();
+      if (p.to) toast(r.message);
+      else modal(`<header><div><h2>Brief ist fertig</h2></div></header><div class="body"><p style="margin:0">Bitte ausdrucken und per Post schicken.</p></div><footer><button class="btn" type="button" data-close>Fertig</button><a class="btn primary" href="/mahnung/${r.dunningId}" target="_blank" rel="noopener">Brief öffnen</a></footer>`);
+    } catch (e) { showErr("#du-err", e.message); ev.target.disabled = false; }
+  });
 }
 
 /* ---------- Automatisierungen und Postausgang ---------- */
@@ -354,6 +407,7 @@ function addUserDialog() {
 function vSettings() {
   const c = S.company;
   const f = (id, label, val, extra = "") => `<label class="fld ${extra}">${label}<input id="s-${id}" value="${esc(val)}" autocomplete="off"></label>`;
+  const bill = (id, label, step) => `<label class="fld">${label}<input id="b-${id}" type="number" min="0" step="${step}" value="${esc(c[id])}"></label>`;
   return `<div class="grid c11"><div class="card"><h2>Firmendaten</h2><p class="hint">Erscheinen auf Angeboten, Rechnungen und in E-Mails</p>
     <p class="err" id="s-err" hidden></p>
     <div class="form-grid">${f("name", "Firmenname *", c.name, "full")}${f("street", "Straße und Hausnummer", c.street, "full")}${f("zip", "PLZ", c.zip)}${f("city", "Ort", c.city)}${f("email", "E-Mail", c.email)}${f("phone", "Telefon", c.phone)}</div>
@@ -370,7 +424,12 @@ function vSettings() {
     <div class="svc-row muted" style="font-size:12px"><span>Leistung</span><span>Preis (€)</span><span>Einheit</span></div>
     <div id="svcList">${S.services.map((s, i) => svcRow(s, i)).join("")}</div>
     <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap"><button class="btn small" type="button" id="svcAdd">+ Leistung</button><button class="btn primary" type="button" id="saveSvc">Preisliste speichern</button></div>
-    <p class="note">Leere Zeilen werden beim Speichern entfernt. Bereits erstellte Angebote und Rechnungen ändern sich dadurch nicht.</p></div></div>`;
+    <p class="note">Leere Zeilen werden beim Speichern entfernt. Bereits erstellte Angebote und Rechnungen ändern sich dadurch nicht.</p></div>
+  <div class="card"><h2>Zahlungsziel und Mahnungen</h2><p class="hint">Die Zahlungserinnerung geht von selbst raus, jede Mahnung erst nach deiner Freigabe</p>
+    <p class="err" id="bl-err" hidden></p>
+    <div class="form-grid">${bill("pay_days", "Zahlungsziel (Tage)", 1)}${bill("dun_days1", "Erinnerung, Tage nach Fälligkeit", 1)}${bill("dun_days2", "1. Mahnung, Tage nach Fälligkeit", 1)}${bill("dun_fee2", "Gebühr 1. Mahnung (€)", 0.01)}${bill("dun_days3", "2. Mahnung, Tage nach Fälligkeit", 1)}${bill("dun_fee3", "Gebühr 2. Mahnung (€)", 0.01)}${bill("dun_interest", "Verzugszinsen (% im Jahr)", 0.01)}</div>
+    <button class="btn primary" type="button" id="saveBilling">Speichern</button>
+    <p class="note">0 bedeutet: keine Gebühr, keine Zinsen. Zwischen zwei Stufen liegen mindestens 7 Tage. Ein eigenes Zahlungsziel trägst du beim Kunden ein.</p></div></div>`;
 }
 const svcRow = (s, i) => `<div class="svc-row" data-row="${i}" data-id="${esc(s.id || "")}"><input data-k="name" value="${esc(s.name)}" aria-label="Leistung"><input data-k="price" type="number" min="0" step="0.01" value="${esc(s.price)}" aria-label="Preis"><input data-k="unit" value="${esc(s.unit)}" aria-label="Einheit"></div>`;
 function readSvcRows() {
@@ -746,7 +805,7 @@ function lgDelDialog(dn) {
 }
 function lgClearDialog(dn) {
   const bad = lgPickLines(LG.picks.find(p => p.id === dn.pick_id)).filter(lgBad);
-  lgDialog(`Abweichung zu ${esc(dn.no)} klären`, "Danach kann der Auftrag erledigt und berechnet werden",
+  lgDialog(`Abweichung zu ${esc(dn.no)} klären`, "Danach entsteht die Rechnung",
     `<div class="full plan"><b>Gemeldet bei der Zustellung</b><ul class="lots">${bad.map(l => { const a = lgArt(l.article_id); return `<li><b>${esc(a.sku)}</b>${lgLot(l)}: ${l.damaged_units} Bruch, ${l.missing_units} fehlt, angenommen ${l.qty_units - lgBad(l)} von ${esc(units(a.unit, l.qty_units))}</li>`; }).join("")}</ul>${dn.deviation_note ? `<span class="muted">${esc(dn.deviation_note)}</span>` : ""}</div>
      <label class="fld full">Wie wurde es geklärt?<textarea id="cl-note" rows="3" maxlength="500" placeholder="z. B. mit dem Kunden telefoniert, Bruch bestätigt"></textarea></label>
      <p class="note full" style="margin:0">Berechnet werden nur die angenommenen Mengen.</p>`,
@@ -819,13 +878,14 @@ function customerForm(c) {
     <label class="fld">Ort<input id="cf-city" value="${esc(c.city)}" autocomplete="off"></label>
     <label class="fld">Wie kam der Kontakt?<select id="cf-source">${S.catalog.sources.map(s => `<option ${c.source === s ? "selected" : ""}>${s}</option>`).join("")}</select></label>
     ${edit ? "" : `<label class="fld">Gewünschte Leistung<select id="cf-svc"><option value="">Noch offen</option>${S.services.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></label>`}
+    <label class="fld">Zahlungsziel (Tage)<input id="cf-pay_days" type="number" min="0" max="180" step="1" placeholder="${S.company.pay_days} wie in der Firma" value="${esc(c.pay_days ?? "")}"></label>
     <label class="fld full">Notiz<textarea id="cf-note" rows="2">${esc(c.note)}</textarea></label>
     <label class="check full"><input type="checkbox" id="cf-consent" ${c.consent ? "checked" : ""}> <span>Kunde ist einverstanden, dass seine Daten gespeichert werden (DSGVO)</span></label>
    </div>${edit || S.services.length ? "" : `<p class="note">Tipp: Richte zuerst Leistungen ein, dann bereitet das System automatisch ein Angebot vor.</p>`}</div>
   <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="cf-save">${edit ? "Speichern" : "Kunde anlegen"}</button></footer>`);
   $("#cf-save").addEventListener("click", async ev => {
     const v = id => $("#cf-" + id).value;
-    const f = { name: v("name"), contact: v("contact"), phone: v("phone"), email: v("email"), street: v("street"), zip: v("zip"), city: v("city"), source: v("source"), note: v("note"), consent: $("#cf-consent").checked, serviceId: $("#cf-svc")?.value || null };
+    const f = { name: v("name"), contact: v("contact"), phone: v("phone"), email: v("email"), street: v("street"), zip: v("zip"), city: v("city"), source: v("source"), note: v("note"), pay_days: v("pay_days"), consent: $("#cf-consent").checked, serviceId: $("#cf-svc")?.value || null };
     if (!f.name.trim()) return showErr("#cf-err", "Bitte einen Namen eingeben.");
     ev.target.disabled = true;
     try {
@@ -1226,6 +1286,13 @@ document.addEventListener("click", async e => {
   // Einstellungen
   if (t.id === "svcAdd") { const l = $("#svcList"); l.insertAdjacentHTML("beforeend", svcRow({ name: "", price: 0, unit: "Pauschal" }, l.children.length)); l.lastElementChild.querySelector("input").focus(); return; }
   if (t.id === "saveSvc") { run(() => api("PUT", "/api/services", { services: readSvcRows() }), "Preisliste gespeichert."); return; }
+  const iv = t.closest("[data-inv]"); if (iv) { invoiceDialog(S.documents.find(d => d.id === iv.dataset.inv)); return; }
+  const du = t.closest("[data-dun]"); if (du) { dunDialog(S.documents.find(d => d.id === du.dataset.dun)); return; }
+  if (t.id === "saveBilling") {
+    const f = Object.fromEntries(["pay_days", "dun_days1", "dun_days2", "dun_days3", "dun_fee2", "dun_fee3", "dun_interest"].map(k => [k, $("#b-" + k).value]));
+    try { toast((await api("PUT", "/api/billing", f)).message); await refresh(); } catch (err) { showErr("#bl-err", err.message); }
+    return;
+  }
   if (t.id === "saveCompany") { try { await api("PUT", "/api/company", companyPayload()); toast("Firmendaten gespeichert."); await refreshMe(); shell(); await refresh(); } catch (err) { showErr("#s-err", err.message); toast(err.message); } return; }
   // Konto
   if (t.id === "saveName") { try { await api("PUT", "/api/me", { name: $("#k-name").value }); await refreshMe(); shell(); render(); toast("Gespeichert."); } catch (err) { toast(err.message); } return; }
