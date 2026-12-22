@@ -7,6 +7,7 @@ const ops = require('./ops');
 const L = require('./lager');
 const { toCsv } = require('./csv');
 const push = require('./push');
+const X = require('./app-extras');
 const { parseCode, normCode } = require('../public/app/codes');
 const { UserError, str, audit } = ops;
 
@@ -190,7 +191,7 @@ function late(limit, at) {
   return new Date(limit);
 }
 const lockTime = (c, co, userId) => c.query(`SELECT pg_advisory_xact_lock(hashtext('zeit:' || $1::text || $2::text))`, [co.id, userId]);
-async function clock(c, ctx, action, at = new Date()) {
+async function clock(c, ctx, action, at = new Date(), via = '') {
   const co = ctx.company, u = ctx.user;
   await lockTime(c, co, u.id);
   const open = await openEntry(c, co.id, u.id);
@@ -198,13 +199,13 @@ async function clock(c, ctx, action, at = new Date()) {
     if (open) return { repeated: true, message: 'Du bist schon eingestempelt.' };
     const last = await lastEntry(c, co.id, u.id);
     if (last && new Date(last.ended_at) > at) at = late(last.ended_at, at);
-    await c.query('INSERT INTO time_entries(company_id, user_id, started_at) VALUES ($1,$2,$3)', [co.id, u.id, at]);
+    await c.query('INSERT INTO time_entries(company_id, user_id, started_at, start_via) VALUES ($1,$2,$3,$4)', [co.id, u.id, at, via]);
     return { message: onBreak(last) ? 'Pause beendet.' : 'Eingestempelt. Guten Start!' };
   }
   if (!['pause', 'out'].includes(action)) throw new UserError('Unbekannte Buchung.');
   if (open) {
     if (at - new Date(open.started_at) > MAX_SHIFT) throw new UserError('Der letzte Arbeitstag ist noch offen. Bitte zuerst das Ende nachtragen.', 409);
-    await c.query('UPDATE time_entries SET ended_at=$3, end_kind=$2 WHERE id=$1', [open.id, action === 'pause' ? 'pause' : 'ende', new Date(open.started_at) > at ? late(open.started_at, at) : at]);
+    await c.query('UPDATE time_entries SET ended_at=$3, end_kind=$2, end_via=$4 WHERE id=$1', [open.id, action === 'pause' ? 'pause' : 'ende', new Date(open.started_at) > at ? late(open.started_at, at) : at, via]);
     return { message: action === 'pause' ? 'Pause läuft.' : 'Ausgestempelt. Schönen Feierabend!' };
   }
   const last = await lastEntry(c, co.id, u.id);
@@ -285,7 +286,7 @@ async function saveEntry(c, ctx, isOwner, id, f, remove = false) {
   if (e - s > MAX_SHIFT) throw new UserError('Ein Eintrag darf höchstens 16 Stunden lang sein.');
   const clash = (await c.query(`SELECT * FROM time_entries WHERE company_id=$1 AND user_id=$2 AND ($3::uuid IS NULL OR id<>$3) AND started_at < $5 AND COALESCE(ended_at, 'infinity') > $4 LIMIT 1`, [co.id, userId, old ? old.id : null, s, e])).rows[0];
   if (clash) throw new UserError(`Überschneidet sich mit ${span(clash)}.`, 409);
-  if (old) await c.query(`UPDATE time_entries SET started_at=$2, ended_at=$3, end_kind=CASE WHEN end_kind='' THEN 'ende' ELSE end_kind END, corrected=true, note=$4 WHERE id=$1`, [old.id, s, e, note]);
+  if (old) await c.query(`UPDATE time_entries SET started_at=$2, ended_at=$3, end_kind=CASE WHEN end_kind='' THEN 'ende' ELSE end_kind END, corrected=true, note=$4, start_via='', end_via='' WHERE id=$1`, [old.id, s, e, note]);
   else await c.query(`INSERT INTO time_entries(company_id, user_id, started_at, ended_at, end_kind, corrected, note) VALUES ($1,$2,$3,$4,'ende',true,$5)`, [co.id, userId, s, e, note]);
   const neu = span({ started_at: s, ended_at: e });
   await audit(c, ctx, old ? `Zeiteintrag${who} geändert: ${span(old)} → ${neu}. Grund: ${note}` : `Zeiteintrag${who} nachgetragen: ${neu}. Grund: ${note}`);
@@ -294,9 +295,9 @@ async function saveEntry(c, ctx, isOwner, id, f, remove = false) {
 const hm = ms => { const m = Math.round(ms / 60e3); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
 const hhmm = d => (d ? new Date(d).toLocaleTimeString('de-DE', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }) : 'offen');
 function timeCsv(people) {
-  const rows = [['Person', 'Datum', 'Beginn', 'Ende', 'Pause (Std:Min)', 'Arbeitszeit (Std:Min)', 'Arbeitszeit (dezimal)', 'korrigiert', 'Hinweis', 'Bemerkung']];
+  const rows = [['Person', 'Datum', 'Beginn', 'Ende', 'Pause (Std:Min)', 'Arbeitszeit (Std:Min)', 'Arbeitszeit (dezimal)', 'korrigiert', 'Hinweis', 'Bemerkung', 'Stempelstelle']];
   for (const p of people) for (const d of [...p.days].reverse()) {
-    rows.push([p.name, ops.fmtD(d.day + 'T12:00:00Z'), hhmm(d.from), hhmm(d.to), hm(d.breakMs), hm(d.workMs), (d.workMs / HOUR).toFixed(2).replace('.', ','), d.corrected ? 'ja' : '', d.hints.join('; '), d.entries.map(e => e.note).filter(Boolean).join('; ')]);
+    rows.push([p.name, ops.fmtD(d.day + 'T12:00:00Z'), hhmm(d.from), hhmm(d.to), hm(d.breakMs), hm(d.workMs), (d.workMs / HOUR).toFixed(2).replace('.', ','), d.corrected ? 'ja' : '', d.hints.join('; '), d.entries.map(e => e.note).filter(Boolean).join('; '), [...new Set(d.entries.flatMap(e => [e.start_via, e.end_via]).filter(Boolean))].join('; ')]);
   }
   return rows;
 }
@@ -369,7 +370,9 @@ async function sign(c, ctx, dn, role, name, dataUrl, at) {
 const setTime = (c, table, col, id, at, min) => c.query(`UPDATE ${table} SET ${col}=GREATEST($2::timestamptz, $3::timestamptz) WHERE id=$1`, [id, at, min]);
 
 const CMDS = {
-  clock: (c, ctx, b, at) => clock(c, ctx, b.action, at),
+  ...X.CMDS,
+  // Mit Adresse einer Stempelstelle (NFC-Chip oder QR) steht deren Name am Zeiteintrag
+  clock: async (c, ctx, b, at) => clock(c, ctx, b.action, at, b.point ? (await X.pointOf(c, ctx.company, b.point)).name : ''),
   note: (c, ctx, b) => addNote(c, ctx, b.customer_id, b.text),
   photo: (c, ctx, b, at) => addPhoto(c, ctx, b, at),
   barcode: (c, ctx, b) => assignBarcode(c, ctx, b.article_id, b.code),
@@ -455,7 +458,7 @@ function mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf
   const act = (method, path, fn) => app[method]('/api/app' + path, ...guard, wrap(async (req, res) => res.json(await db.tx(c => fn(c, ctxOf(req), req.body || {}, req)))));
   const owner = req => ['owner', 'admin'].includes(req.role);
 
-  get('/home', async req => ({ company: { id: req.company.id, name: req.company.name, is_demo: req.company.is_demo }, role: req.role, user: { id: req.user.id, name: req.user.name || req.user.email, email: req.user.email }, ...(await home(db.pool, req.company, req.user)) }));
+  get('/home', async req => ({ company: { id: req.company.id, name: req.company.name, is_demo: req.company.is_demo }, role: req.role, user: { id: req.user.id, name: req.user.name || req.user.email, email: req.user.email }, ...(await home(db.pool, req.company, req.user)), ...(await X.homeExtras(db.pool, req.company, req.user)) }));
   get('/scan', req => scan(db.pool, req.company, req.query.code));
   get('/search', req => search(db.pool, req.company, req.query.q));
   get('/articles/:id', req => articleView(db.pool, req.company, req.params.id));
@@ -507,12 +510,14 @@ function mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf
     return { message: 'Foto gelöscht.' };
   });
 
+  X.mount(app, { db, wrap, guard, get, act, owner, requireOwner, pageCompany });
+
   app.get('/etiketten', wrap(async (req, res) => {
     const co = await pageCompany(req, res);
     if (co) res.type('html').send(await labelPage(db.pool, co));
   }));
 }
 
-const cleanup = db => db.q(`DELETE FROM app_requests WHERE created_at < now() - interval '60 days'`);
+const cleanup = async db => { await db.q(`DELETE FROM app_requests WHERE created_at < now() - interval '60 days'`); await X.cleanup(db); };
 
 module.exports = { mount, cleanup, jsonLimit: express.json({ limit: '4mb' }), parseCode, normCode, summarize };

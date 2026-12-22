@@ -47,7 +47,7 @@ app.use((req, res, next) => {
 });
 
 app.use('/api/orders/import', express.json({ limit: '2mb' })); // Auftragsdatei mit bis zu 2.000 Zeilen
-app.use('/api/app/do', mobil.jsonLimit); // Buchungen der Handy-App, auch mit Foto oder Unterschrift
+app.use(['/api/app/do', '/api/app/count'], mobil.jsonLimit); // Buchungen der Handy-App, auch mit Foto oder Unterschrift
 app.use(express.json({ limit: '200kb' }));
 
 // ---------- Hilfen ----------
