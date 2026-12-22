@@ -366,7 +366,8 @@ async function handOver(c, ctx, dnId, f) {
 }
 
 // ---------- 8 · Zustellung bestätigen ----------
-async function confirmDelivery(c, ctx, dnId, f) {
+// at: Zeitpunkt am Handy bei nachgereichten Zustellungen; er steht als Lieferdatum auf der Rechnung
+async function confirmDelivery(c, ctx, dnId, f, at = null) {
   const co = ctx.company;
   const dn = await one(c, 'SELECT * FROM delivery_notes WHERE id=$1 AND company_id=$2 FOR UPDATE', [dnId, co.id], 'Lieferschein nicht gefunden.');
   if (dn.delivered_at) return { repeated: true, message: `${dn.no} ist bereits als zugestellt bestätigt.` };
@@ -387,7 +388,7 @@ async function confirmDelivery(c, ctx, dnId, f) {
   }
   const bad = lines.filter(l => l.damaged_units + l.missing_units > 0);
   const devTxt = bad.map(l => `${l.sku}${l.batch ? ` Charge ${l.batch}` : ''}: ${[l.damaged_units && `${l.damaged_units} Bruch`, l.missing_units && `${l.missing_units} fehlt`].filter(Boolean).join(', ')}`).join('; ');
-  await c.query('UPDATE delivery_notes SET delivered_at=now(), received_by=$2, deviation=$3, deviation_note=$4 WHERE id=$1', [dn.id, rb, bad.length ? 'offen' : '', str(f.note, 1000)]);
+  await c.query('UPDATE delivery_notes SET delivered_at=GREATEST(COALESCE($5::timestamptz, now()), handed_at), received_by=$2, deviation=$3, deviation_note=$4 WHERE id=$1', [dn.id, rb, bad.length ? 'offen' : '', str(f.note, 1000), at]);
   const d = await ops.getDoc(c, co.id, dn.order_id);
   await audit(c, ctx, `Zustellung ${dn.no} bestätigt${bad.length ? `, Abweichung: ${devTxt}` : ''}`);
   await log(c, ctx, null, `${d.no} zugestellt: Der Kunde hat die Ware laut ${dn.no} angenommen${bad.length ? `. Abweichung zu klären: ${devTxt}` : ''}`, true);

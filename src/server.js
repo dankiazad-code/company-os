@@ -114,10 +114,11 @@ app.use('/api', wrap(async (req, res, next) => {
     return res.status(403).json({ error: 'Anfrage abgelehnt.' });
   }
   await loadSession(req);
-  // Demo-Besucher: eigene Musterfirma frei benutzen, sonst nichts ändern
-  if (req.user?.is_demo_visitor && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.path.startsWith('/public/')) {
-    if (!besuch.mayWrite(req.path)) return res.status(403).json({ error: 'Das ist in der Demo ausgeschaltet.' });
-    if (!visitWrites(req.user.id)) return res.status(429).json({ error: 'Das waren viele Eingaben auf einmal. Bitte kurz warten.' });
+  // Demo-Besucher: eigene Musterfirma frei benutzen, sonst nichts ändern und nichts anderes lesen
+  if (req.user?.is_demo_visitor && !req.path.startsWith('/public/')) {
+    const reads = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+    if (!(reads ? besuch.mayRead : besuch.mayWrite)(req.path)) return res.status(403).json({ error: 'Das ist in der Demo ausgeschaltet.' });
+    if (!reads && !visitWrites(req.user.id)) return res.status(429).json({ error: 'Das waren viele Eingaben auf einmal. Bitte kurz warten.' });
   }
   next();
 }));
@@ -315,8 +316,8 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
   for (const f of FLOWS) flowsOn[f.id] = true;
   for (const r of flows.rows) flowsOn[r.flow_id] = r.enabled;
   await M.attach(db.pool, req.company, documents.rows, flowsOn[7]);
-  // Zugestellt und geklärt, aber noch nicht berechnet
-  const billable = (await q(`SELECT d.id FROM documents d JOIN delivery_notes dn ON dn.order_id=d.id WHERE d.company_id=$1 AND d.type='Auftrag' AND d.status='in Arbeit' AND dn.delivered_at IS NOT NULL AND dn.deviation<>'offen'`, [id])).rows.map(r => r.id);
+  // Zugestellt und geklärt, aber noch nicht berechnet. Schreibt ein anderes Programm die Rechnungen, entfällt der Hinweis
+  const billable = !flowsOn[5] || req.company.demo_expires_at ? [] : (await q(`SELECT d.id FROM documents d JOIN delivery_notes dn ON dn.order_id=d.id WHERE d.company_id=$1 AND d.type='Auftrag' AND d.status='in Arbeit' AND dn.delivered_at IS NOT NULL AND dn.deviation<>'offen'`, [id])).rows.map(r => r.id);
   res.json({
     company: req.company, role: req.role,
     services: services.rows, customers: customers.rows, documents: documents.rows,
@@ -601,7 +602,7 @@ app.put('/api/admin/companies/:id/ki', requireAuth, requireAdmin, wrap(async (re
 app.use('/api/team/trainings', requireAuth, requireCompany, schulung.router);
 app.use('/api/team', requireAuth, requireCompany, team.router);
 // ---------- Handy-App ----------
-mobil.mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf, pageCompany });
+mobil.mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf, pageCompany, stockTx, flushOutbox });
 
 // ---------- Postausgang ----------
 app.post('/api/outbox/:id/manual', requireAuth, requireCompany, wrap(async (req, res) => {

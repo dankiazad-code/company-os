@@ -365,7 +365,7 @@ async function sign(c, ctx, dn, role, name, dataUrl, at) {
   await c.query('INSERT INTO signatures(delivery_note_id, company_id, role, name, png, signed_at, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING', [dn.id, ctx.company.id, role, str(name, 120), buf, at, ctx.user.id]);
   await audit(c, ctx, `Unterschrift ${role === 'fahrer' ? 'des Fahrers' : 'des Empfängers'} zu ${dn.no} gespeichert`);
 }
-// Bei nachgereichten Buchungen zählt der Zeitpunkt am Handy (das Zustelldatum steht später auf der Rechnung)
+// Bei nachgereichten Buchungen zählt der Zeitpunkt am Handy
 const setTime = (c, table, col, id, at, min) => c.query(`UPDATE ${table} SET ${col}=GREATEST($2::timestamptz, $3::timestamptz) WHERE id=$1`, [id, at, min]);
 
 const CMDS = {
@@ -410,10 +410,9 @@ const CMDS = {
   },
   delivered: async (c, ctx, b, at) => {
     const { d, dn } = await chain(c, ctx.company, b.order_id, true);
-    const r = await L.confirmDelivery(c, ctx, dn.id, { received_by: b.received_by, lines: b.lines, note: b.note });
+    const r = await L.confirmDelivery(c, ctx, dn.id, { received_by: b.received_by, lines: b.lines, note: b.note }, at);
     if (!r.repeated) {
       await sign(c, ctx, dn, 'empfaenger', b.received_by, b.signature, at);
-      await setTime(c, 'delivery_notes', 'delivered_at', dn.id, at, dn.handed_at);
       if (r.deviation) await push.notify(c, ctx.company.id, { title: 'Abweichung bei einer Lieferung', body: d.no, url: `/app/#auftrag/${d.id}`, tag: 'abweichung', exceptUserId: ctx.user.id });
     }
     return { repeated: r.repeated, message: r.message };
@@ -449,7 +448,7 @@ async function snapshot(db, co) {
 }
 
 // ---------- Routen ----------
-function mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf, pageCompany }) {
+function mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf, pageCompany, stockTx, flushOutbox }) {
   const guard = [requireAuth, requireCompany];
   const get = (path, fn) => app.get('/api/app' + path, ...guard, wrap(async (req, res) => res.json(await fn(req))));
   const act = (method, path, fn) => app[method]('/api/app' + path, ...guard, wrap(async (req, res) => res.json(await db.tx(c => fn(c, ctxOf(req), req.body || {}, req)))));
@@ -465,7 +464,9 @@ function mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf
   get('/snapshot', req => snapshot(db.pool, req.company));
   act('delete', '/articles/:id/barcodes/:code', (c, ctx, b, req) => removeBarcode(c, ctx, req.params.id, req.params.code));
   app.post('/api/app/do', ...guard, wrap(async (req, res) => {
-    const r = await db.tx(c => run(c, ctxOf(req), req.body || {}));
+    // wie im Büro: Nachbestellung prüfen, und eine Zustellung kann die Rechnung auslösen
+    const r = await stockTx(req, (c, ctx) => run(c, ctx, req.body || {}));
+    flushOutbox().catch(() => {});
     res.json(r);
     push.flush().catch(e => console.error('[push]', e.message));
   }));

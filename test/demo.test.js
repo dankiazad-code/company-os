@@ -88,6 +88,9 @@ test('Demo-Link: abgeschottete Musterfirma je Besucher', { skip: !URL_ && 'TEST_
     assert.strictEqual((await a('POST', `/api/lager/delivery-notes/${dn.id}/handover`, { staff_id: who, driver: 'Sami Aydin', carrier: 'Spedition Muster', tour: 'T-07', packages: 40 })).status, 200);
     assert.strictEqual((await a('POST', `/api/lager/delivery-notes/${dn.id}/delivered`, { received_by: 'Frau Muster', lines: lines.map(l => ({ pick_line_id: l.id, damaged: l.batch === 'AJ-0412' ? 1 : 0, missing: 0 })) })).status, 200);
     assert.strictEqual((await a('POST', `/api/lager/delivery-notes/${dn.id}/clear`, { note: 'Bruch bestätigt' })).status, 200);
+    const nach = (await a('GET', '/api/state')).body;
+    assert.ok(!nach.documents.some(d => d.type === 'Rechnung' && d.from_no === o.no), 'in der Demo schreibt das vorhandene Programm die Rechnung');
+    assert.deepStrictEqual(nach.billable, []);
     const rc = (await a('GET', `/api/lager/batches/${st.tour.batch}`)).body;
     assert.strictEqual(new Set(rc.shipped.map(x => x.customer_no)).size, 3);
     assert.strictEqual(rc.shipped.reduce((n, x) => n + x.units, 0), 45);
@@ -109,7 +112,7 @@ test('Demo-Link: abgeschottete Musterfirma je Besucher', { skip: !URL_ && 'TEST_
 
   await t.test('Alles außer der Lager- und Belegarbeit ist gesperrt', async () => {
     const id = '00000000-0000-4000-8000-000000000000';
-    const free = /^\/api\/(auth\/logout|demo-visit(\/restart)?|customers(\/:id)?|documents(\/:id\/action)?|orders(\/import)?|lager\/.+|public\/.+)$/;
+    const free = /^\/api\/(auth\/logout|demo-visit(\/restart)?|customers(\/:id)?|documents(\/:id\/(action|payment))?|orders(\/import)?|lager\/.+|public\/.+)$/;
     let n = 0;
     for (const layer of app._router.stack) for (const [m, on] of Object.entries(layer.route?.methods || {})) {
       const p = layer.route.path;
@@ -118,6 +121,16 @@ test('Demo-Link: abgeschottete Musterfirma je Besucher', { skip: !URL_ && 'TEST_
       assert.strictEqual(r.status, 403, `${m} ${p}`); n++;
     }
     assert.ok(n >= 15, `nur ${n} Wege geprüft`);
+    // Lesen: nur, was die Demo zeigt. Neue Bereiche sind für Gäste von selbst gesperrt
+    const readable = /^\/api\/(me|state|lager(\/.+)?|customers\/:id\/export|documents\/:id\/dunning|export\/invoices\.csv|public\/.+)$/;
+    let g = 0;
+    for (const layer of app._router.stack) {
+      const p = layer.route?.path;
+      if (!layer.route?.methods.get || typeof p !== 'string' || !p.startsWith('/api/') || readable.test(p)) continue;
+      assert.strictEqual((await a('GET', p.replace(/:\w+/g, id))).status, 403, p); g++;
+    }
+    assert.ok(g >= 15, `nur ${g} lesende Wege geprüft`);
+    for (const p of ['/api/team', '/api/team/trainings', '/api/ki', '/api/chatbot', '/api/portal', '/api/users', '/api/app/snapshot']) assert.strictEqual((await a('GET', p)).status, 403, p);
     assert.strictEqual((await a('POST', '/api/users', { email: 'inhaber@t.de', name: 'x', role: 'member' })).body.error, 'Das ist in der Demo ausgeschaltet.');
     assert.strictEqual(await count('memberships WHERE user_id=$1', [realUser]), 1);
   });

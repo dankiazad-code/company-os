@@ -161,7 +161,7 @@ test('App: Scannen bis Zustellung, Nachreichen ohne Doppelbuchung, Zeiten, Fotos
   ok(await mk('PUT', '/api/app/time/entries/' + rows[0].id, edit));
   assert.strictEqual((await mk('POST', '/api/app/time/entries', { started_at: h(1.2), ended_at: h(1.1), note: 'x' })).status, 409, 'Überschneidung');
   assert.strictEqual((await mk('GET', '/api/app/time/team')).status, 403, 'Mitarbeiter sehen keine fremden Zeiten');
-  assert.ok(ok(await admin('GET', '/api/app/time/team')).people.find(p => p.name === 'Mira Kaya').workMs > 0);
+  assert.ok(ok(await admin('GET', '/api/app/time/team')).people.find(p => p.id === mk.home.user.id).workMs > 0);
   assert.match((await admin('GET', '/api/app/time/team.csv')).body, /Mira Kaya;/);
   assert.strictEqual(ok(await mk('GET', '/api/app/time?user=' + admin.home.user.id)).workMs, ok(await mk('GET', '/api/app/time')).workMs, 'Mitarbeiter bekommt immer nur eigene Zeiten');
   assert.ok((await db.q(`SELECT 1 FROM audit_log WHERE action LIKE 'Zeiteintrag geändert:%Kommen vergessen'`)).rows.length);
