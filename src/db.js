@@ -15,7 +15,11 @@ const pool = new Pool({
 
 const q = (text, params) => pool.query(text, params);
 
+// Blockieren sich zwei Vorgänge gegenseitig (40P01), läuft der abgebrochene noch einmal
 async function tx(fn) {
+  try { return await once(fn); } catch (e) { if (e.code !== '40P01') throw e; return once(fn); }
+}
+async function once(fn) {
   const c = await pool.connect();
   try {
     await c.query('BEGIN');

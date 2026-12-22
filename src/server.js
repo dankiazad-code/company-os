@@ -8,9 +8,12 @@ const ops = require('./ops');
 const { PRESETS, FLOWS, SOURCES } = require('./catalog');
 const { mailConfigured, flushOutbox } = require('./mail');
 const { createDemoCompany } = require('./demo');
-const { renderDocument, renderPublicForm, renderWarehouseDoc } = require('./render');
+const render = require('./render');
+const { renderDocument, renderPublicForm, renderWarehouseDoc } = render;
 const L = require('./lager');
 const { createMusterlauf } = require('./muster');
+const { importOrders } = require('./import');
+const { toCsv } = require('./csv');
 const QR = require('qrcode');
 
 const { q, tx } = db;
@@ -40,6 +43,7 @@ app.use((req, res, next) => {
   next();
 });
 
+app.use('/api/orders/import', express.json({ limit: '2mb' })); // Auftragsdatei mit bis zu 2.000 Zeilen
 app.use(express.json({ limit: '200kb' }));
 
 // ---------- Hilfen ----------
@@ -238,10 +242,11 @@ app.post('/api/session/company', requireAuth, wrap(async (req, res) => {
 // ---------- Gesamtstand der Firma ----------
 app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
   const id = req.company.id;
-  const [services, customers, documents, log, flows, outbox, auditR] = await Promise.all([
+  const [services, customers, documents, lines, log, flows, outbox, auditR] = await Promise.all([
     q('SELECT id, name, price, unit, position FROM services WHERE company_id=$1 ORDER BY position, name', [id]),
     q('SELECT * FROM customers WHERE company_id=$1 ORDER BY created_at DESC', [id]),
     q('SELECT * FROM documents WHERE company_id=$1 ORDER BY date DESC, no DESC', [id]),
+    q('SELECT * FROM document_lines WHERE company_id=$1 ORDER BY document_id, pos', [id]),
     q(`SELECT l.id, l.flow, l.text, l.human, l.created_at, u.name AS by FROM activity_log l LEFT JOIN users u ON u.id = l.user_id
         WHERE l.company_id=$1 ORDER BY l.created_at DESC, l.id DESC LIMIT 150`, [id]),
     q('SELECT flow_id, enabled FROM flow_settings WHERE company_id=$1', [id]),
@@ -249,6 +254,8 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
         WHERE company_id=$1 ORDER BY created_at DESC LIMIT 100`, [id]),
     q('SELECT id, user_label, action, ip, created_at FROM audit_log WHERE company_id=$1 ORDER BY created_at DESC, id DESC LIMIT 300', [id]),
   ]);
+  const linesBy = new Map(documents.rows.map(d => [d.id, d.lines = []]));
+  for (const l of lines.rows) linesBy.get(l.document_id)?.push(l);
   const flowsOn = {};
   for (const f of FLOWS) flowsOn[f.id] = true;
   for (const r of flows.rows) flowsOn[r.flow_id] = r.enabled;
@@ -326,14 +333,18 @@ app.post('/api/customers/:id/erase', requireAuth, requireCompany, requireOwner, 
 // Art. 15 DSGVO: alle gespeicherten Daten zu einer Person als JSON
 app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (req, res) => {
   const cu = await ops.getCustomer(db.pool, req.company.id, req.params.id);
-  const docs = (await q('SELECT no, type, service, qty, price, amount, vat, gross, status, date, due, paid_at FROM documents WHERE customer_id=$1 ORDER BY date', [cu.id])).rows;
+  const docs = (await q(`SELECT no, type, customer_ref, service, qty, price, amount, vat, gross, status, date, due, paid_at,
+      (SELECT json_agg(json_build_object('leistung', l.service, 'menge', l.qty, 'einheit', l.unit, 'preis', l.price, 'betrag', l.amount) ORDER BY l.pos) FROM document_lines l WHERE l.document_id=documents.id) AS positionen
+      FROM documents WHERE customer_id=$1 ORDER BY date`, [cu.id])).rows;
   const mails = (await q('SELECT subject, to_addr, status, created_at, sent_at FROM outbox WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
+  const lief = (await q(`SELECT dn.no AS lieferschein, d.no AS auftrag, dn.ship_to AS lieferanschrift, dn.ship_hint AS lieferhinweis, dn.delivered_at AS zugestellt, dn.received_by AS angenommen_von, dn.deviation_note AS bemerkung
+      FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1 ORDER BY dn.created_at`, [cu.id])).rows;
   await tx(c => ops.audit(c, ctxOf(req), `Datenauskunft zu ${cu.no} erstellt (Art. 15 DSGVO)`));
   const out = {
     erstellt: new Date().toISOString(), verantwortlicher: { name: req.company.name, anschrift: `${req.company.street}, ${req.company.zip} ${req.company.city}`.trim(), email: req.company.email },
     person: { kundennummer: cu.no, name: cu.name, ansprechpartner: cu.contact, email: cu.email, telefon: cu.phone, strasse: cu.street, plz: cu.zip, ort: cu.city,
       quelle: cu.source, einwilligung: cu.consent, einwilligung_am: cu.consent_at, notiz: cu.note, angelegt: cu.created_at },
-    belege: docs, emails: mails,
+    belege: docs, lieferungen: lief, emails: mails,
     zwecke: 'Bearbeitung von Anfragen, Angeboten, Aufträgen und Rechnungen (Art. 6 Abs. 1 lit. b DSGVO); Aufbewahrung von Rechnungen 8 Jahre (§ 147 AO).',
   };
   res.set('Content-Disposition', `attachment; filename="Auskunft-${cu.no}.json"`);
@@ -353,15 +364,32 @@ app.post('/api/documents/:id/action', requireAuth, requireCompany, wrap(async (r
   res.json({ ok: true, message: msg });
 }));
 
-// Druckansicht (Browser: Drucken → Als PDF sichern)
-app.get('/doc/:id', wrap(async (req, res) => {
+// Auftrag ohne Angebot, einzeln oder als Datei aus dem Warenwirtschaftsprogramm
+app.post('/api/orders', requireAuth, requireCompany, wrap(async (req, res) => {
+  const r = await tx(c => ops.createOrder(c, ctxOf(req), req.body || {}));
+  res.json({ id: r.order.id, no: r.order.no, repeated: r.repeated, message: r.message });
+}));
+app.post('/api/orders/import', requireAuth, requireCompany, wrap(async (req, res) => {
+  res.json(await tx(c => importOrders(c, ctxOf(req), req.body || {})));
+}));
+
+// Firma der Sitzung für Druckseiten; antwortet selbst, wenn der Zugriff fehlt
+async function pageCompany(req, res) {
   await loadSession(req);
-  if (!req.user || !req.sessionCompanyId) return res.redirect('/');
+  if (!req.user || !req.sessionCompanyId || req.user.must_change_pw) { res.redirect('/'); return null; }
   const co = (await q(`SELECT co.* FROM companies co WHERE co.id=$1 AND (EXISTS (SELECT 1 FROM memberships m WHERE m.company_id=co.id AND m.user_id=$2) OR $3)`,
     [req.sessionCompanyId, req.user.id, req.user.is_platform_admin])).rows[0];
-  if (!co) return res.status(403).send('Kein Zugriff.');
+  if (!co) res.status(403).send('Kein Zugriff.');
+  return co || null;
+}
+
+// Druckansicht (Browser: Drucken → Als PDF sichern)
+app.get('/doc/:id', wrap(async (req, res) => {
+  const co = await pageCompany(req, res);
+  if (!co) return;
   const d = await ops.getDoc(db.pool, co.id, req.params.id).catch(() => null);
   if (!d) return res.status(404).send('Beleg nicht gefunden.');
+  d.lines = await ops.linesOf(db.pool, d.id);
   const cu = await ops.getCustomer(db.pool, co.id, d.customer_id);
   res.type('html').send(renderDocument(co, d, cu));
 }));
@@ -375,6 +403,7 @@ const lagerPost = (path, fn) => app.post(path, requireAuth, requireCompany, wrap
   res.json(r && r.message ? r : { ok: true, ...(r || {}) });
 }));
 lagerPost('/api/lager/articles', (c, ctx, _, b) => L.addArticle(c, ctx, b).then(a => ({ message: `Artikel ${a.sku} angelegt. Er steht jetzt auch in der Preisliste.`, id: a.id })));
+lagerPost('/api/lager/articles/:id', (c, ctx, id, b) => L.updateArticle(c, ctx, id, b).then(a => ({ message: `Steuersatz zu ${a.sku} gespeichert.` })));
 lagerPost('/api/lager/locations', (c, ctx, _, b) => L.addLocation(c, ctx, b).then(l => ({ message: `Lagerplatz ${l.code} angelegt.`, id: l.id })));
 lagerPost('/api/lager/staff', (c, ctx, _, b) => L.addStaff(c, ctx, b).then(s => ({ message: `${s.name} ist im Lager-Team.`, id: s.id })));
 lagerPost('/api/lager/purchase-orders', (c, ctx, _, b) => L.addPurchaseOrder(c, ctx, b).then(p => ({ message: `Einkaufsbestellung ${p.no} angelegt.`, id: p.id })));
@@ -385,17 +414,41 @@ lagerPost('/api/lager/picks/:id/confirm', (c, ctx, id, b) => L.confirmPick(c, ct
 lagerPost('/api/lager/picks/:id/delivery-note', (c, ctx, id, b) => L.createDeliveryNote(c, ctx, id, b));
 lagerPost('/api/lager/delivery-notes/:id/handover', (c, ctx, id, b) => L.handOver(c, ctx, id, b));
 lagerPost('/api/lager/delivery-notes/:id/delivered', (c, ctx, id, b) => L.confirmDelivery(c, ctx, id, b));
+lagerPost('/api/lager/delivery-notes/:id/clear', (c, ctx, id, b) => L.clearDeviation(c, ctx, id, b));
+
+const sendCsv = (res, name, rows) => {
+  res.set('Content-Type', 'text/csv; charset=utf-8');
+  res.set('Content-Disposition', `attachment; filename="${name.replace(/[^\w.-]+/g, '_')}.csv"`);
+  res.send(toCsv(rows));
+};
+app.get('/api/lager/delivery-notes.csv', requireAuth, requireCompany, wrap(async (req, res) => {
+  const rows = await L.checkedRows(db.pool, req.company);
+  await tx(c => ops.audit(c, ctxOf(req), `Geprüfte Liefermengen heruntergeladen (${rows.length - 1} Zeilen)`));
+  sendCsv(res, 'Liefermengen', rows);
+}));
+// Rückruf: Herkunft, Empfänger und Restbestand einer Charge (als Daten, CSV oder Druckseite)
+app.get('/api/lager/batches/:batch', requireAuth, requireCompany, wrap(async (req, res) => {
+  const csv = req.query.format === 'csv' || /\.csv$/i.test(req.params.batch);
+  const t = await L.traceBatch(db.pool, req.company, req.params.batch.replace(/\.csv$/i, ''));
+  if (!csv) return res.json(t);
+  await tx(c => ops.audit(c, ctxOf(req), `Rückrufliste zu Charge ${t.batch} heruntergeladen`));
+  sendCsv(res, `Charge-${t.batch}`, L.traceCsv(t));
+}));
+app.get('/lager/charge/:batch', wrap(async (req, res) => {
+  const co = await pageCompany(req, res);
+  if (!co) return;
+  const t = await L.traceBatch(db.pool, co, req.params.batch).catch(e => { if (e instanceof UserError) return null; throw e; });
+  if (!t) return res.status(404).send('Charge nicht gefunden.');
+  res.type('html').send(render.chargePage(co, t));
+}));
 
 // Druckansichten: Lieferschein (ls), Abholnachweis (wa), Eingangsbeleg (we), Entnahmeauftrag (pl)
 app.get('/lager/:kind/:id', wrap(async (req, res) => {
-  await loadSession(req);
-  if (!req.user || !req.sessionCompanyId) return res.redirect('/');
-  const co = (await q(`SELECT co.* FROM companies co WHERE co.id=$1 AND (EXISTS (SELECT 1 FROM memberships m WHERE m.company_id=co.id AND m.user_id=$2) OR $3)`,
-    [req.sessionCompanyId, req.user.id, req.user.is_platform_admin])).rows[0];
-  if (!co) return res.status(403).send('Kein Zugriff.');
+  const co = await pageCompany(req, res);
+  if (!co) return;
   const kind = req.params.kind;
   if (!['ls', 'wa', 'we', 'pl'].includes(kind)) return res.status(404).send('Nicht gefunden.');
-  const html = await renderWarehouseDoc(db.pool, co, kind, req.params.id).catch(() => null);
+  const html = await renderWarehouseDoc(db.pool, co, kind, req.params.id).catch(e => { if (e.code === '22P02') return null; throw e; });
   if (!html) return res.status(404).send('Beleg nicht gefunden.');
   res.type('html').send(html);
 }));
@@ -424,18 +477,23 @@ app.get('/api/export/invoices.csv', requireAuth, requireCompany, wrap(async (req
   let where = '';
   if (m) { where = ` AND d.date >= $2 AND d.date < $3`; params.push(new Date(+m[1], +m[2] - 1, 1), new Date(+m[1], +m[2], 1)); }
   const rows = (await q(
-    `SELECT d.no, d.date, d.due, d.paid_at, d.status, d.service, d.qty, d.price, d.amount, d.vat_rate, d.vat, d.gross, cu.no AS cno, cu.name AS cname
-       FROM documents d JOIN customers cu ON cu.id=d.customer_id WHERE d.company_id=$1 AND d.type='Rechnung'${where} ORDER BY d.no`, params)).rows;
+    `SELECT d.id, d.no, d.date, d.due, d.paid_at, d.status, d.service, d.qty, d.price, d.amount, d.vat_rate, d.vat, d.gross, cu.no AS cno, cu.name AS cname
+       FROM documents d JOIN customers cu ON cu.id=d.customer_id WHERE d.company_id=$1 AND d.type IN ('Rechnung','Storno')${where} ORDER BY d.no`, params)).rows;
+  const lines = (await q('SELECT document_id, amount, vat_rate FROM document_lines WHERE document_id = ANY($1::uuid[])', [rows.map(r => r.id)])).rows;
+  const by = new Map(rows.map(r => [r.id, []]));
+  for (const l of lines) by.get(l.document_id).push(l);
   const f = n => Number(n).toFixed(2).replace('.', ',');
   const dd = d => (d ? ops.fmtD(d) : '');
-  const cell = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) || /^[=+\-@]/.test(s) ? '"' + s.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"' : s; };
-  const lines = [['Rechnungsnr', 'Datum', 'Fällig', 'Bezahlt am', 'Status', 'Kundennr', 'Kunde', 'Leistung', 'Menge', 'Einzelpreis', 'Netto', 'USt-Satz', 'USt', 'Brutto'].join(';')];
-  for (const r of rows) lines.push([r.no, dd(r.date), dd(r.due), dd(r.paid_at), r.status, r.cno, r.cname, r.service, f(r.qty), f(r.price), f(r.amount), f(r.vat_rate), f(r.vat), f(r.gross)].map(cell).join(';'));
+  const out = [['Rechnungsnr', 'Datum', 'Fällig', 'Bezahlt am', 'Status', 'Kundennr', 'Kunde', 'Leistung', 'Menge', 'Einzelpreis', 'Netto', 'USt-Satz', 'USt', 'Brutto']];
+  for (const r of rows) {
+    // Rechnungen mit mehreren Steuersätzen ergeben je Satz eine Zeile
+    const t = ops.taxes(by.get(r.id));
+    const parts = t.length > 1 ? t.map(x => ({ qty: 1, price: x.net, amount: x.net, vat_rate: x.rate, vat: x.vat, gross: ops.r2(x.net + x.vat) })) : [r];
+    for (const p of parts) out.push([r.no, dd(r.date), dd(r.due), dd(r.paid_at), r.status, r.cno, r.cname, r.service, f(p.qty), f(p.price), f(p.amount), f(p.vat_rate), f(p.vat), f(p.gross)]);
+  }
   await tx(c => ops.audit(c, ctxOf(req), `Rechnungsexport${m ? ' ' + m[0] : ''} heruntergeladen (${rows.length} Rechnungen)`));
   await tx(c => ops.log(c, ctxOf(req), 9, `Steuerberater-Export${m ? ' ' + m[0] : ''} erstellt (${rows.length} Rechnungen)`, true));
-  res.set('Content-Type', 'text/csv; charset=utf-8');
-  res.set('Content-Disposition', `attachment; filename="Rechnungen-${m ? m[0] : 'alle'}.csv"`);
-  res.send('﻿' + lines.join('\r\n'));
+  sendCsv(res, `Rechnungen-${m ? m[0] : 'alle'}`, out);
 }));
 
 // ---------- Team (Inhaber verwaltet Zugänge seiner Firma) ----------
@@ -554,7 +612,7 @@ app.post('/api/admin/companies', requireAuth, requireAdmin, wrap(async (req, res
 
 // Musterlauf für die Vorführung: Musterfirma, Kundenauftrag und Gast-Zugang in einem Schritt
 app.post('/api/admin/musterlauf', requireAuth, requireAdmin, wrap(async (req, res) => {
-  const out = await tx(c => createMusterlauf(c, { user: req.user, ip: req.ip }, { guestEmail: req.body.guestEmail, guestName: req.body.guestName }, addUserToCompany));
+  const out = await tx(c => createMusterlauf(c, { user: req.user, ip: req.ip }, { guestEmail: req.body.guestEmail, guestName: req.body.guestName, zweiter: !!req.body.zweiter }, addUserToCompany));
   res.json(out);
 }));
 
@@ -620,6 +678,8 @@ app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.htm
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   if (err instanceof UserError) return res.status(err.status).json({ error: err.message });
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Ungültige Anfrage.' });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Die Datei ist zu groß (höchstens 2 MB). Bitte in mehrere Dateien teilen.' });
+  if (['22021', '22003', '22008', '22007'].includes(err.code)) return res.status(400).json({ error: 'Eine Eingabe enthält unzulässige Zeichen, ein unmögliches Datum oder eine zu große Zahl.' });
   if (err.code === '22P02') return res.status(404).json({ error: 'Nicht gefunden.' });
   console.error('[Fehler]', req.method, req.path, err);
   res.status(500).json({ error: 'Da ist etwas schiefgelaufen. Bitte noch einmal versuchen.' });
