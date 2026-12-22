@@ -9,11 +9,14 @@ const { PRESETS, FLOWS, SOURCES } = require('./catalog');
 const { mailConfigured, flushOutbox } = require('./mail');
 const { createDemoCompany } = require('./demo');
 const render = require('./render');
-const { renderDocument, renderPublicForm, renderWarehouseDoc } = render;
+const { renderDocument, renderPublicForm, renderChat, renderWarehouseDoc } = render;
 const L = require('./lager');
 const { createMusterlauf } = require('./muster');
+const besuch = require('./besuch');
 const { importOrders } = require('./import');
 const { toCsv } = require('./csv');
+const Bot = require('./chatbot');
+const KI = require('./ki-zugang');
 const QR = require('qrcode');
 
 const { q, tx } = db;
@@ -31,13 +34,14 @@ app.disable('x-powered-by');
 
 // ---------- Sicherheits-Header ----------
 app.use((req, res, next) => {
+  const embeddable = /^\/[fc]\//.test(req.path); // Formular und Chatfenster dürfen in fremde Websites
   res.set({
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
-    'X-Frame-Options': req.path.startsWith('/f/') ? 'ALLOWALL' : 'DENY',
+    'X-Frame-Options': embeddable ? 'ALLOWALL' : 'DENY',
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-    'Content-Security-Policy': req.path.startsWith('/f/')
+    'Content-Security-Policy': embeddable
       ? "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors *"
       : "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   });
@@ -87,12 +91,18 @@ async function loadSession(req) {
   if (Date.now() - new Date(row.last_seen).getTime() > 60e3) q('UPDATE sessions SET last_seen=now() WHERE token_hash=$1', [row.token_hash]).catch(() => {});
 }
 
+const visitWrites = A.rateLimiter(200, 10 * 60e3);
 app.use('/api', wrap(async (req, res, next) => {
   // CSRF-Schutz: ändernde Anfragen nur mit eigenem Header (Browser senden ihn nicht von fremden Seiten)
   if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.path.startsWith('/public/') && req.get('X-COS') !== '1') {
     return res.status(403).json({ error: 'Anfrage abgelehnt.' });
   }
   await loadSession(req);
+  // Demo-Besucher: eigene Musterfirma frei benutzen, sonst nichts ändern
+  if (req.user?.is_demo_visitor && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.path.startsWith('/public/')) {
+    if (!besuch.mayWrite(req.path)) return res.status(403).json({ error: 'Das ist in der Demo ausgeschaltet.' });
+    if (!visitWrites(req.user.id)) return res.status(429).json({ error: 'Das waren viele Eingaben auf einmal. Bitte kurz warten.' });
+  }
   next();
 }));
 
@@ -187,7 +197,8 @@ app.post('/api/auth/login', wrap(async (req, res) => {
 }));
 
 app.post('/api/auth/logout', wrap(async (req, res) => {
-  if (req.sessionHash) await q('DELETE FROM sessions WHERE token_hash=$1', [req.sessionHash]);
+  if (req.user?.is_demo_visitor) await tx(c => besuch.endVisit(c, req.user));
+  else if (req.sessionHash) await q('DELETE FROM sessions WHERE token_hash=$1', [req.sessionHash]);
   setSessionCookie(req, res, '', 0);
   res.json({ ok: true });
 }));
@@ -196,7 +207,7 @@ app.get('/api/me', wrap(async (req, res) => {
   if (!req.user) return res.status(401).json({ error: 'Bitte melde dich an.' });
   const u = req.user;
   res.json({
-    user: { id: u.id, email: u.email, name: u.name, isAdmin: u.is_platform_admin, mustChangePw: u.must_change_pw, totp: u.totp_enabled },
+    user: { id: u.id, email: u.email, name: u.name, isAdmin: u.is_platform_admin, mustChangePw: u.must_change_pw, totp: u.totp_enabled, isGuest: u.is_demo_visitor },
     companies: await memberships(u.id),
     companyId: req.sessionCompanyId,
     mail: mailConfigured(),
@@ -293,6 +304,7 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
     audit: ['owner', 'admin'].includes(req.role) ? auditR.rows : [],
     catalog: { presets: PRESETS, flows: FLOWS, sources: SOURCES },
     mail: mailConfigured(), serverTime: new Date().toISOString(),
+    ...(req.user.is_demo_visitor ? { tour: besuch.tour } : {}),
   });
 }));
 
@@ -630,7 +642,7 @@ app.get('/api/admin/companies', requireAuth, requireAdmin, wrap(async (req, res)
             (SELECT count(*)::int FROM memberships m WHERE m.company_id=co.id) AS users,
             (SELECT count(*)::int FROM customers cu WHERE cu.company_id=co.id) AS customers,
             (SELECT string_agg(u.email, ', ') FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.company_id=co.id AND m.role='owner') AS owners
-       FROM companies co ORDER BY co.is_demo, co.created_at DESC`);
+       FROM companies co WHERE co.demo_expires_at IS NULL ORDER BY co.is_demo, co.created_at DESC`);
   res.json({ companies: r.rows });
 }));
 
@@ -660,6 +672,16 @@ app.post('/api/admin/musterlauf', requireAuth, requireAdmin, wrap(async (req, re
   res.json(out);
 }));
 
+// Demo-Link für Interessenten: ein- und ausschalten
+app.get('/api/admin/demo-link', requireAuth, requireAdmin, wrap(async (req, res) => {
+  res.json({ link: besuch.publicLink(await besuch.linkOf(db.pool)) });
+}));
+app.post('/api/admin/demo-link', requireAuth, requireAdmin, wrap(async (req, res) => {
+  const on = req.body.on === true, who = { user: req.user, ip: req.ip };
+  const l = await tx(c => (on ? besuch.switchOn(c, who) : besuch.switchOff(c, who)));
+  res.json({ link: besuch.publicLink(l || null) });
+}));
+
 app.post('/api/admin/companies/:id/delete', requireAuth, requireAdmin, wrap(async (req, res) => {
   const co = (await q('SELECT * FROM companies WHERE id::text=$1', [req.params.id])).rows[0];
   if (!co) throw new UserError('Firma nicht gefunden.', 404);
@@ -673,6 +695,22 @@ app.post('/api/admin/companies/:id/delete', requireAuth, requireAdmin, wrap(asyn
   });
   // verwaiste Nutzer (ohne Firma, kein Admin) deaktivieren
   await q(`UPDATE users SET active=false WHERE NOT is_platform_admin AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=users.id)`);
+  res.json({ ok: true });
+}));
+
+// ---------- Chatbot: Pflege ----------
+app.get('/api/chatbot', requireAuth, requireCompany, wrap(async (req, res) => {
+  const bot = await Bot.load(db.pool, req.company);
+  const open = await q('SELECT id, text, created_at FROM chat_open_questions WHERE company_id=$1 ORDER BY created_at DESC LIMIT 50', [req.company.id]);
+  res.json({ settings: bot.settings, answers: bot.answers, builtIn: bot.entries.slice(bot.answers.filter(a => a.answer).length), open: open.rows,
+    suggestions: Bot.suggestionsFor(req.company), defaultGreeting: Bot.defaultGreeting(req.company), aiBlocked: KI.blockedReason(req.company) });
+}));
+app.put('/api/chatbot', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  await tx(c => Bot.save(c, ctxOf(req), req.body || {}));
+  res.json({ ok: true });
+}));
+app.delete('/api/chatbot/open/:id', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  await q('DELETE FROM chat_open_questions WHERE id::text=$1 AND company_id=$2', [req.params.id, req.company.id]);
   res.json({ ok: true });
 }));
 
@@ -714,6 +752,75 @@ app.get('/f/:key', wrap(async (req, res) => {
   if (!co) return res.status(404).send('Formular nicht gefunden.');
   const s = await q('SELECT id, name, price, unit FROM services WHERE company_id=$1 ORDER BY position, name', [co.id]);
   res.type('html').send(renderPublicForm(co, s.rows, PRESETS));
+}));
+
+// ---------- Öffentliches Chatfenster (Website) ----------
+const chatLimiter = A.rateLimiter(30, 10 * 60e3);
+// Eingeschaltet für alle; ausgeschaltet nur als Vorschau für angemeldete Nutzer dieser Firma
+async function publicBot(req) {
+  const co = await publicCompany(req.params.key);
+  if (!co) return null;
+  const bot = await Bot.load(db.pool, co);
+  if (!bot.settings.enabled) {
+    if (!req.user) await loadSession(req);
+    if (!req.user || req.sessionCompanyId !== co.id) return null;
+  }
+  return { co, bot };
+}
+app.get('/api/public/chat/:key', wrap(async (req, res) => {
+  const x = await publicBot(req);
+  if (!x) return res.status(404).json({ error: 'Der Chat ist gerade nicht verfügbar.' });
+  res.json(Bot.publicConfig(x.co, x.bot));
+}));
+app.post('/api/public/chat/:key', wrap(async (req, res) => {
+  if (!chatLimiter(A.ipKey(req.ip))) return res.status(429).json({ error: 'Das waren viele Fragen auf einmal. Bitte versuchen Sie es in ein paar Minuten erneut.' });
+  const x = await publicBot(req);
+  if (!x) return res.status(404).json({ error: 'Der Chat ist gerade nicht verfügbar.' });
+  res.json(await Bot.reply(db.pool, x.co, x.bot, req.body?.messages));
+}));
+app.post('/api/public/chat/:key/lead', wrap(async (req, res) => {
+  if (!leadLimiter(A.ipKey(req.ip))) return res.status(429).json({ error: 'Zu viele Anfragen. Bitte später erneut versuchen.' });
+  const x = await publicBot(req);
+  if (!x) return res.status(404).json({ error: 'Der Chat ist gerade nicht verfügbar.' });
+  const b = req.body || {};
+  if (b.website) return res.json({ ok: true }); // Honeypot gegen Bots
+  if (!b.consent) throw new UserError('Bitte bestätigen Sie die Einwilligung.');
+  if (!ops.str(b.email) && !ops.str(b.phone)) throw new UserError('Bitte E-Mail oder Telefon angeben.');
+  if (!leadCompanyLimiter(x.co.id)) return res.status(429).json({ error: 'Gerade gehen sehr viele Anfragen ein. Bitte später erneut versuchen.' });
+  const r = await tx(c => ops.createCustomer(c, { company: x.co, user: null, ip: req.ip, label: 'Website-Chat' }, {
+    name: b.company || b.name, contact: b.name, email: b.email, phone: b.phone,
+    source: 'Website', consent: true, note: Bot.leadNote(b.message, b.messages),
+  }, { viaWebsite: 'den Website-Chat' }));
+  flushOutbox().catch(() => {});
+  res.json({ ok: true, no: r.customer.no });
+}));
+app.get('/c/:key', wrap(async (req, res) => {
+  const x = await publicBot(req);
+  if (!x) return res.status(404).type('text').send('Der Chat ist gerade nicht verfügbar.');
+  res.type('html').send(renderChat(x.co, Bot.publicConfig(x.co, x.bot)));
+}));
+
+// ---------- Demo zum Anklicken ----------
+// Der Aufruf des Links zeigt nur die Startseite. Erst der Knopf legt eine Musterfirma an (Vorschau-Programme lösen nichts aus).
+app.get('/demo/:key', wrap(async (req, res) => {
+  await loadSession(req);
+  const ok = !!(await besuch.validLink(db.pool, req.params.key));
+  const state = req.user?.is_demo_visitor && req.sessionCompanyId ? 'laeuft' : req.user ? 'angemeldet' : 'neu';
+  res.set('Cache-Control', 'no-store').status(ok ? 200 : 404).type('html').send(render.demoPage(ok, state));
+}));
+const visitLimiter = A.rateLimiter(10, 10 * 60e3);
+app.post('/api/demo-visit', wrap(async (req, res) => {
+  if (!visitLimiter(A.ipKey(req.ip))) return res.status(429).json({ error: 'Zu viele Versuche. Bitte in 10 Minuten erneut versuchen.' });
+  const { user, company } = await tx(c => besuch.startVisit(c, { key: req.body.key, ip: req.ip }));
+  if (req.user?.is_demo_visitor) await tx(c => besuch.endVisit(c, req.user));
+  if (req.sessionHash) await q('DELETE FROM sessions WHERE token_hash=$1', [req.sessionHash]);
+  await createSession(req, res, user, company.id);
+  res.json({ ok: true });
+}));
+app.post('/api/demo-visit/restart', requireAuth, requireCompany, wrap(async (req, res) => {
+  if (!req.user.is_demo_visitor) throw new UserError('Nur in der Demo möglich.', 403);
+  await tx(c => besuch.restartVisit(c, ctxOf(req)));
+  res.json({ ok: true });
 }));
 
 // ---------- Statische Oberfläche ----------

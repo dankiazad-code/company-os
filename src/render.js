@@ -78,7 +78,31 @@ function renderPublicForm(co, services, PRESETS) {
     <button type="submit">Anfrage senden</button>
     <p class="msg" id="msg" role="status"></p>
   </form>
-</main><script src="/form.js"></script></body></html>`;
+</main><script src="/form.js"></script><script src="/chat.js" data-key="${esc(co.public_key)}"></script></body></html>`;
+}
+
+function renderChat(co, cfg) {
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chat mit ${esc(co.name)}</title><link rel="stylesheet" href="/chat-window.css"></head><body>
+<main id="chat" data-key="${esc(co.public_key)}" data-greeting="${esc(cfg.greeting)}" data-chips="${esc(JSON.stringify(cfg.chips))}">
+  <header><div><b>${esc(co.name)}</b><span>Digitaler Assistent${cfg.demo ? ' · Beispielfirma' : ''}</span></div>
+    <button type="button" id="close" hidden aria-label="Chat schließen">×</button></header>
+  <div id="log" role="log" aria-live="polite"></div>
+  <form id="ask"><input id="q" maxlength="500" autocomplete="off" placeholder="Ihre Frage" aria-label="Ihre Frage"><button type="submit">Senden</button></form>
+  <p class="legal">${cfg.ai ? 'Hier antwortet eine KI, kein Mensch. Ihre Fragen werden dafür an den KI-Dienst Anthropic übertragen.' : 'Hier antwortet ein Programm, kein Mensch.'} Bitte keine vertraulichen Angaben. Unbeantwortete Fragen speichern wir 30 Tage ohne Namen.${cfg.privacyUrl ? ` <a href="${esc(cfg.privacyUrl)}" target="_blank" rel="noopener">Datenschutz</a>` : ''}</p>
+</main>
+<template id="contact"><form class="contact" novalidate>
+  <b>Kontaktdaten hinterlassen</b>
+  <label>Name<input name="name" autocomplete="name" maxlength="200"></label>
+  <label>Firma (falls vorhanden)<input name="company" autocomplete="organization" maxlength="200"></label>
+  <label>E-Mail<input name="email" type="email" autocomplete="email" maxlength="200"></label>
+  <label>Telefon<input name="phone" type="tel" autocomplete="tel" maxlength="60"></label>
+  <label>Nachricht<textarea name="message" rows="2" maxlength="1000"></textarea></label>
+  <label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"></label>
+  <label class="check"><input type="checkbox" name="consent"><span>Ich bin einverstanden, dass ${esc(co.name)} meine Angaben und meine Fragen aus diesem Chat zur Bearbeitung meiner Anfrage speichert und mich kontaktiert. Ich kann das jederzeit widerrufen.</span></label>
+  <p class="err" role="alert"></p><button type="submit">Anfrage senden</button>
+</form></template>
+<script src="/chat-window.js"></script></body></html>`;
 }
 
 // ---------- Lager-Belege ----------
@@ -191,4 +215,20 @@ function chargePage(co, t) {
   { meta: [['Stand', fmtDT(new Date())], ['MHD', best || '–'], ['Belieferte Kunden', String(new Set(t.shipped.map(r => r.customer_no || r.customer)).size)]] });
 }
 
-module.exports = { chargePage, renderWarehouseDoc, renderDocument, renderPublicForm, esc };
+// Startseite der Demo
+function demoPage(ok, state) {
+  const note = { angemeldet: 'Sie sind in diesem Browser bereits bei Company OS angemeldet. Beim Start der Demo werden Sie dort abgemeldet.', laeuft: '', neu: '' }[state];
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>Company OS · Demo</title><link rel="stylesheet" href="/app.css"></head><body><div class="auth"><main class="box start">
+<div class="brand"><div class="logo">C</div><div><b>Company OS</b><small>Demo mit erfundenen Daten</small></div></div>
+${ok ? `<h1>Wo bleibt unsere Ware?</h1>
+<p class="lead">Begleiten Sie eine Bestellung über 40 Kartons: vom Einlesen über Lager und Fahrer bis zum Rückruf. Sie bedienen dabei die echte Software. Es sind 10 kurze Schritte.</p>
+<ul><li>Sie brauchen kein Passwort.</li><li>Sie können nichts kaputt machen. Mit „Von vorn“ beginnt alles neu.</li><li>Alle Firmen, Personen und Preise sind erfunden. Bitte tragen Sie nichts Echtes ein.</li><li>Ihre Eingaben werden nach 7 Tagen gelöscht.</li></ul>
+${note ? `<p class="note">${note}</p>` : ''}<p class="err" id="err" role="alert" hidden></p>
+${state === 'laeuft' ? '<a class="btn primary" href="/#lager">Demo fortsetzen</a><button class="btn wide" type="button" id="go">Neu beginnen</button>' : '<button class="btn primary" type="button" id="go">Demo starten</button>'}
+<p class="foot">Zum Wiedererkennen merkt sich Ihr Browser ein technisch notwendiges Cookie.</p><script src="/demo.js"></script>`
+    : '<h1>Diese Demo ist beendet</h1><p class="lead">Der Link ist nicht mehr freigeschaltet. Bitte fragen Sie die Person, die Ihnen den Link gegeben hat.</p>'}
+</main></div></body></html>`;
+}
+
+module.exports = { demoPage, chargePage, renderWarehouseDoc, renderDocument, renderPublicForm, renderChat, esc };

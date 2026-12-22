@@ -33,11 +33,18 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Aufträge einlesen (`POST /api/orders/import`): CSV in UTF-8 mit `bestellnummer; kunde; artikel; menge; preis` (Preis optional), höchstens 2.000 Zeilen, mit Probelauf. `kunde` ist die Kundennummer oder der genaue Name, `artikel` die Artikelnummer. Dieselbe Bestellnummer eines Kunden wird nie doppelt angelegt.
   - Geprüfte Liefermengen ausgeben (`GET /api/lager/delivery-notes.csv`): nur zugestellte Lieferungen ohne offene Abweichung.
 - **Musterlauf für Vorführungen** (Administration → „Musterlauf Oliven anlegen“): legt die Musterfirma „Musterhandel West · Demo“, den Kundenauftrag über 4 Kartons und einen Gast-Zugang (Rolle Mitarbeiter) in einem Schritt an. Auf Wunsch kommt ein zweiter Auftrag mit drei Artikeln dazu, bei dem zwei Chargen verteilt werden. Erneutes Anlegen ersetzt die alte Musterfirma.
+- **Demo-Link für Interessenten** (Administration → „Demo-Link einschalten“, anfangs ausgeschaltet): Wer den geheimen Link öffnet, klickt ohne Passwort durch eine eigene Musterfirma. Ein Rundgang führt in 10 Schritten von der Bestellung über 40 Kartons bis zum Rückruf. Besucher sehen weder einander noch echte Firmen; Zugänge, Einstellungen und E-Mail-Versand sind gesperrt. Der Link gilt 30 Tage, ein Besuch wird nach 7 Tagen gelöscht. „Ausschalten“ beendet alle Demos sofort und löscht ihre Daten.
 - **Postausgang**: Jede E-Mail an Kunden wird gespeichert. Mit eingerichtetem Mailserver gehen sie automatisch raus. Ohne Mailserver bleiben sie sichtbar und lassen sich im Mailprogramm öffnen.
 - **Website-Formular**:
   - Öffentlicher Link `/f/<schlüssel>` und Einbettungscode für die eigene Website.
   - Anfragen landen direkt als Kunde im System.
   - Spamschutz: Begrenzung pro Absender und ein unsichtbares Fangfeld.
+- **Website-Chatbot** (unter „Website-Chatbot“, nach dem Update ausgeschaltet):
+  - Einbau in jede Website mit einer Zeile (`/chat.js`), dazu ein direkter Link `/c/<schlüssel>`.
+  - Antwortet nur mit den Antworten, die die Firma dort einträgt, und mit Leistungen und Kontaktdaten aus den Firmendaten. Preise nennt er von sich aus nicht. Weiß er etwas nicht, sagt er das und bietet das Kontaktformular an.
+  - Anfragen aus dem Chat landen mit Einwilligung und den gestellten Fragen unter „Kunden & Anfragen“.
+  - Gespräche werden nicht gespeichert. Nur unbeantwortete Fragen bleiben 30 Tage stehen; E-Mail-Adressen und Telefonnummern werden dabei entfernt.
+  - Freie Antworten mit KI sind zuschaltbar. Voraussetzung sind `ANTHROPIC_API_KEY` in der `.env` und bei echten Firmen die Freigabe durch den Administrator. Der Chatbot verbraucht höchstens die Hälfte des Monatslimits, danach und bei Störungen antwortet er nach festen Regeln.
 - **Datenschutz**:
   - Auskunft nach Art. 15 als Datei.
   - Löschung nach Art. 17: vollständig, oder nur Kontaktdaten, wenn Rechnungen aufbewahrt werden müssen.
@@ -169,6 +176,8 @@ Aufbau:
 | `src/ops.js` | Fachlogik und Automatisierungen |
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
+| `src/chatbot.js` | Website-Chatbot |
+| `src/ki-zugang.js` | Zugang zum KI-Dienst, Freigabe und Limit |
 | `src/auth.js` | Passwörter und TOTP |
 | `src/demo.js` | Beispielfirma |
 | `src/render.js` | Belege und Formular |

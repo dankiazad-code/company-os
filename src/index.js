@@ -20,14 +20,16 @@ async function bootstrapAdmin() {
 
 // Zeitregeln für alle Firmen; jede Firma in eigener Transaktion.
 async function runAllTimedRules() {
-  const cos = (await db.q('SELECT * FROM companies')).rows;
+  const cos = (await db.q('SELECT * FROM companies WHERE demo_expires_at IS NULL')).rows;
   let n = 0;
   for (const co of cos) {
     try { n += await db.tx(c => ops.runTimedRules(c, { company: co, user: null, label: 'Automatik' })); }
     catch (e) { console.error('[automatik]', co.id, e.message); }
   }
-  // Abgelaufene Sitzungen aufräumen
+  // Abgelaufene Demo-Besuche und Sitzungen aufräumen
+  await db.tx(c => require('./besuch').cleanUp(c)).catch(e => console.error('[demo]', e.message));
   await db.q('DELETE FROM sessions WHERE expires_at < now()');
+  await require('./chatbot').purge(db.pool);
   return n;
 }
 
