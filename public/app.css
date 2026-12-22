@@ -342,3 +342,23 @@ a.btn{color:inherit;text-decoration:none}
 @media (max-width:760px){.tour{top:calc(env(safe-area-inset-top,0px) + 49px);padding:10px 16px 13px}.tour-txt{flex-basis:100%}.tour-txt b{font-size:15px}.tour-txt p{font-size:13.5px}.tour-btns{width:100%;justify-content:space-between}}
 .tour~.view #recall{scroll-margin-top:110px}
 @media (max-width:760px){.tour~.view #recall{scroll-margin-top:210px}}
+/* KI-Assistent */
+.ki{align-items:start}
+.ki textarea{width:100%;min-width:0}
+.ki-off{max-width:680px}
+.ki-act{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 4px}
+.ki-warn{background:var(--warn-soft);color:var(--fg);border-radius:10px;padding:10px 14px;margin:10px 0;font-size:13.5px}
+ul.ki-warn,.ki-q{list-style-position:outside;padding-left:30px}
+.ki-q{margin:4px 0 0;padding-left:20px;font-size:13.5px}
+.ki-ok{background:var(--auto-soft);border-radius:10px;padding:10px 14px;margin:6px 0}
+.ki-ok a{color:inherit;font-weight:600}
+.ki-line{display:grid;grid-template-columns:1fr 1fr auto;gap:0 10px;align-items:end;border-top:1px solid var(--line);padding-top:10px}
+.ki-line .n{grid-column:1/-1;margin-bottom:8px}
+.ki-line .n b{display:block;font-weight:600}
+.ki-line .n small{display:block;color:var(--fg-2);font-size:12.5px}
+.ki-line .btn{margin-bottom:14px}
+.ki-line input{width:100%;min-width:0}
+.ki-short{color:var(--crit);font-size:12.5px;font-weight:500}
+#ki-res:focus{outline:none}
+#ki-res{overflow-wrap:anywhere}
+.ki .note+.btn,.ki-off .note+.btn{margin-top:10px}

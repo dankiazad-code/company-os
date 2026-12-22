@@ -67,6 +67,14 @@ function explain(e) {
   return ['fehler', 'Der KI-Dienst konnte die Anfrage nicht verarbeiten.'];
 }
 
+// Der reine Aufruf, ohne Sperren und Verbuchung (sonst ask benutzen)
+function send(params) {
+  const { model } = config();
+  // Ersatzmodell bei Fehlablehnungen; für Haiku gibt es das nicht
+  const fallback = model.startsWith('claude-haiku') ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
+  return getClient().beta.messages.create({ model, ...fallback, ...params });
+}
+
 // Ein Aufruf: prüfen, Höchstkosten reservieren, senden, echte Kosten verbuchen.
 // params wie bei messages.create (system, messages, max_tokens, output_config ...). Gibt { runId, message } zurück.
 // Die Funktion darf nicht innerhalb einer Datenbank-Transaktion laufen, sie wartet auf das Netz.
@@ -85,9 +93,7 @@ async function ask({ company, user = null, purpose, params }) {
   });
   let message;
   try {
-    // Ersatzmodell bei Fehlablehnungen; für Haiku gibt es das nicht
-    const fallback = model.startsWith('claude-haiku') ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
-    message = await getClient().beta.messages.create({ model, ...fallback, ...params });
+    message = await send(params);
   } catch (e) {
     const [code, text] = explain(e);
     // Nach einem Verbindungsabbruch ist offen, ob abgerechnet wurde: Reservierung stehen lassen
@@ -106,4 +112,4 @@ async function ask({ company, user = null, purpose, params }) {
 const textOf = message => message.content.filter(b => b.type === 'text').map(b => b.text).join('');
 const failRun = (runId, code) => q(`UPDATE ai_runs SET status='fehler', error=$2 WHERE id=$1`, [runId, code]);
 
-module.exports = { config, blockedReason, usage, ask, textOf, failRun, costOf };
+module.exports = { config, blockedReason, usage, ask, send, billed, textOf, failRun };

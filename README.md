@@ -45,6 +45,10 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Anfragen aus dem Chat landen mit Einwilligung und den gestellten Fragen unter „Kunden & Anfragen“.
   - Gespräche werden nicht gespeichert. Nur unbeantwortete Fragen bleiben 30 Tage stehen; E-Mail-Adressen und Telefonnummern werden dabei entfernt.
   - Freie Antworten mit KI sind zuschaltbar. Voraussetzung sind `ANTHROPIC_API_KEY` in der `.env` und bei echten Firmen die Freigabe durch den Administrator. Der Chatbot verbraucht höchstens die Hälfte des Monatslimits, danach und bei Störungen antwortet er nach festen Regeln.
+- **KI-Assistent** (aus, bis ein kostenpflichtiger KI-Zugang eingerichtet ist):
+  - Liest eine eingefügte Kundenanfrage, schlägt Positionen aus der Preisliste vor, schreibt einen Antwortentwurf und nennt offene Punkte.
+  - Angebot und E-Mail entstehen erst auf Klick. Preise kommen aus der Preisliste, nie vom KI-Dienst.
+  - Alle anderen Funktionen arbeiten ohne KI.
 - **Datenschutz**:
   - Auskunft nach Art. 15 als Datei.
   - Löschung nach Art. 17: vollständig, oder nur Kontaktdaten, wenn Rechnungen aufbewahrt werden müssen.
@@ -104,6 +108,23 @@ Dann `http://localhost:3000` öffnen. Für echte Kundendaten bitte den Server-Be
 ### E-Mail-Versand einschalten
 
 Die SMTP-Angaben eines Anbieters in die `.env` eintragen, z. B. Brevo, Mailjet oder das Postfach der Firma. Dann `docker compose up -d` ausführen. Absender ist `SMTP_FROM`, Antworten gehen an die E-Mail der Firma.
+
+### KI-Assistent einschalten
+
+Der Dienst ist Claude von Anthropic. Er wird nach Verbrauch bezahlt, das Guthaben kauft man vorab in der Claude Console (platform.claude.com).
+
+1. In der Claude Console einen API-Schlüssel anlegen.
+2. Auf dem Server `bash scripts/ki-schluessel.sh` ausführen und den Schlüssel einfügen. Die Eingabe bleibt unsichtbar.
+3. Vorschläge mit erfundenen Anfragen prüfen (kostet etwas Guthaben): `docker compose exec app node src/ki-probe.js`
+4. In Company OS den Punkt „KI-Assistent“ öffnen und einschalten.
+
+**Datenschutz:**
+
+- Ohne Freigabe funktioniert der Dienst nur in Beispiel- und Musterfirmen. Echte Firmen gibt der Administrator unter „Administration“ einzeln frei, wenn Vertrag, Verarbeitung in den USA und Datenschutzerklärung geprüft sind.
+- Gesendet werden der Text der Anfrage, Artikel und Leistungen ohne Preise, der freie Bestand und der Stand der letzten Belege des Kunden. Bekannte Kontaktdaten sowie erkennbare Namen, Adressen, Telefonnummern, E-Mail-Adressen und IBAN werden vorher ersetzt. Das erkennt nicht jeden Namen, deshalb zeigt „Zeigen, was gesendet wird“ den Text vorher an.
+- Company OS speichert zu jedem Aufruf nur Zeitpunkt, Kunde, Verbrauch und Kosten, nicht die Texte. Das voreingestellte Modell verlangt beim Anbieter eine Aufbewahrung von 30 Tagen.
+
+**Kosten:** `AI_MONTHLY_LIMIT_USD` begrenzt die Ausgaben je Firma und Monat (Voreinstellung 10 US-Dollar). `AI_MODEL` wählt ein anderes Modell.
 
 ## Datensicherung
 
@@ -177,7 +198,8 @@ Aufbau:
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
 | `src/chatbot.js` | Website-Chatbot |
-| `src/ki-zugang.js` | Zugang zum KI-Dienst, Freigabe und Limit |
+| `src/ki-zugang.js` | KI-Zugang: Sperren, Limit, Verbrauch |
+| `src/ki.js`, `src/ki-probe.js` | KI-Assistent und Probe mit echtem Schlüssel |
 | `src/auth.js` | Passwörter und TOTP |
 | `src/demo.js` | Beispielfirma |
 | `src/render.js` | Belege und Formular |

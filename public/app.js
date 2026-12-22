@@ -86,6 +86,7 @@ const I = {
   konto: ic('<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>'),
   admin: ic('<path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6"/>'),
   lager: ic('<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/>'),
+  ki: ic('<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9h8M8 12h5"/>'),
 };
 function views() {
   const v = [
@@ -100,9 +101,11 @@ function views() {
     { sep: true },
     { id: "team", t: "Team & Zugänge", sub: "Wer sich anmelden darf", ic: I.team },
   ];
+  // Mitarbeiter sehen den Assistenten erst, wenn er eingeschaltet ist
+  if (isOwner() || S.ki) v.splice(3, 0, { id: "ki", t: "KI-Assistent", sub: "Anfragen beantworten und Angebote vorbereiten", ic: I.ki });
   if (isOwner()) v.push({ id: "einstellungen", t: "Firma & Preise", sub: "Firmendaten, Rechnungsangaben, Leistungen", ic: I.set });
   v.push({ id: "konto", t: "Mein Zugang", sub: "Passwort und Zwei-Faktor-Anmeldung", ic: I.konto });
-  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "konto"].includes(x.id));
+  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "ki", "konto"].includes(x.id));
   if (ME?.user.isAdmin) v.push({ id: "admin", t: "Administration", sub: "Firmen und Inhaber-Zugänge anlegen", ic: I.admin });
   return v;
 }
@@ -275,6 +278,138 @@ function showMail(o) {
   <footer>${canManual ? `<a class="btn" href="${esc(mailto)}">Im Mailprogramm öffnen</a><button class="btn" type="button" id="mManual">Als gesendet markieren</button>${S.mail ? `<button class="btn" type="button" id="mRetry">Erneut senden</button>` : ""}` : ""}<button class="btn primary" type="button" data-close>Fertig</button></footer>`);
   $("#mManual")?.addEventListener("click", () => run(() => api("POST", `/api/outbox/${o.id}/manual`), "Als gesendet markiert.", true));
   $("#mRetry")?.addEventListener("click", () => run(() => api("POST", `/api/outbox/${o.id}/retry`), "Wird erneut gesendet.", true));
+}
+
+/* ---------- KI-Assistent ---------- */
+// Eingaben liegen in KIV und nicht nur im Formular, damit das regelmäßige Neuladen nichts verwirft.
+let KIV = null;
+const kiUsable = () => KIV?.st && KIV.st.ready && KIV.st.on && !KIV.st.blocked;
+function kiDraw() { if (cur === "ki") { const v = $("#view"); if (v) v.dataset.key = ""; render(); } }
+async function loadKi() { const co = S.company.id, st = await api("GET", "/api/ki"); if (KIV?.co === co) { KIV.st = st; kiDraw(); } }
+function kiOpen(cid) {
+  const c = cust(cid);
+  KIV = { co: S.company.id, st: KIV?.co === S.company.id ? KIV.st : null, cid, text: c?.note || "", sent: null, res: null };
+  closeModal(); if (cur === "ki") { loadKi().catch(e => toast(e.message)); kiDraw(); } else location.hash = "#ki";
+}
+function vKi() {
+  if (!KIV || KIV.co !== S.company.id) KIV = { co: S.company.id, st: null, cid: "", text: "", sent: null, res: null };
+  if (!KIV.st) { loadKi().catch(e => toast(e.message)); return `<div class="empty">Wird geladen …</div>`; }
+  const st = KIV.st;
+  const what = `<p class="note">An den KI-Dienst gehen der Text der Anfrage ohne erkannte Namen, Adressen und Nummern, deine Artikel und Leistungen ohne Preise, der freie Bestand und der Stand der letzten Belege dieses Kunden. Der Dienst heißt Claude, Anbieter ist Anthropic in den USA. Company OS erkennt nicht jeden Namen. Sieh deshalb nach, was gesendet wird.</p>`;
+  if (!kiUsable()) return `<div class="card ki-off"><h2>Kundenanfragen schneller beantworten</h2>
+    <p>Du fügst die Anfrage eines Kunden ein. Der Assistent sucht die passenden Positionen aus deiner Preisliste, schreibt einen Antwortentwurf und sagt dir, was noch unklar ist. Du prüfst alles, erst dann entsteht ein Angebot oder eine E-Mail.</p>
+    ${st.blocked ? `<p class="ki-warn"><b>Noch nicht nutzbar.</b> ${esc(st.blocked)}</p>` : isOwner() ? `${what}<button class="btn primary" type="button" id="kiOn">KI-Assistent einschalten</button>` : `<p class="ki-warn">Der Inhaber hat den Assistenten noch nicht eingeschaltet.</p>`}</div>`;
+  const list = S.customers.filter(c => !c.anonymized);
+  if (!list.some(c => c.id === KIV.cid)) KIV.cid = "";
+  const c = cust(KIV.cid);
+  return `<div class="grid c11 ki"><div class="card"><h2>Anfrage</h2><p class="hint">Aus E-Mail, WhatsApp oder vom Website-Formular</p>
+    <p class="err" id="ki-err" role="alert" hidden></p>
+    <label class="fld">Kunde<select id="ki-c" ${KIV.busy ? "disabled" : ""}><option value="">Bitte wählen</option>${list.map(x => `<option value="${x.id}" ${x.id === KIV.cid ? "selected" : ""}>${esc(x.name)} (${esc(x.no)})</option>`).join("")}</select></label>
+    <label class="fld">Text der Anfrage<textarea id="ki-t" rows="10" maxlength="6000" ${KIV.busy ? "disabled" : ""}>${esc(KIV.text)}</textarea></label>
+    ${c?.note && c.note !== KIV.text ? `<button class="linkbtn" type="button" id="kiNote">Notiz dieses Kunden einsetzen</button>` : ""}
+    ${KIV.sent !== null ? `<h2 class="sec">${KIV.res ? "Das wurde gesendet" : "Das würde gesendet"}</h2><div class="mail-body" id="ki-sent">${esc(KIV.sent)}</div>` : ""}
+    <div class="ki-act"><button class="btn primary" type="button" id="kiGo" ${KIV.busy ? "disabled" : ""}>${KIV.busy ? "Assistent liest die Anfrage …" : KIV.res ? "Neuen Vorschlag erstellen" : "Vorschlag erstellen"}</button><button class="btn" type="button" id="kiPrev" ${KIV.busy ? "disabled" : ""}>Zeigen, was gesendet wird</button></div>
+    ${what}
+    ${isOwner() ? `<p class="note">Diesen Monat: ${st.usage.runs} ${st.usage.runs === 1 ? "Vorschlag" : "Vorschläge"}, ${kiUsd(st.usage.usd)} von höchstens ${kiUsd(st.usage.limitUsd)}. <button class="linkbtn" type="button" id="kiOff">Assistent ausschalten</button></p>` : ""}</div>
+  ${KIV.res ? kiResult(KIV.res) : `<div class="card"><h2>Vorschlag</h2><div class="empty" role="status">${KIV.busy ? "Das dauert meist unter einer Minute." : "Hier erscheinen Positionen, offene Punkte und der Antwortentwurf."}</div></div>`}</div>`;
+}
+const kiUsd = n => (+n || 0).toLocaleString("de-DE", { style: "currency", currency: "USD", minimumFractionDigits: 2 });
+function kiSum() { return KIV.res.lines.reduce((x, l) => x + Math.round((+l.qty || 0) * (+l.price || 0) * 100) / 100, 0); }
+const kiStock = l => (l.stocked && +l.qty > l.free ? `<span class="ki-short">Nur ${esc(units(l.unit, l.free))} frei</span>` : "");
+function kiResult(r) {
+  const c = cust(r.cid), unused = S.services.filter(s => !r.lines.some(l => l.service_id === s.id));
+  return `<div class="card" id="ki-res" tabindex="-1"><h2>Vorschlag für ${esc(c?.name || "")}</h2><p class="hint">Vom KI-Assistenten vorbereitet. Bitte prüfen, bevor du etwas auslöst.</p>
+    <p>${esc(r.summary)}</p>
+    ${r.warnings.length ? `<ul class="ki-warn">${r.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
+    ${r.questions.length ? `<h2 class="sec">Noch zu klären</h2><ul class="ki-q">${r.questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}
+    <h2 class="sec">Positionen</h2>
+    ${r.offerNo ? `<p class="ki-ok">Angebot ${esc(r.offerNo)} ist als Entwurf angelegt. <a href="#belege">Zu den Angeboten</a></p>` : `
+    ${r.lines.map((l, i) => `<div class="ki-line" role="group" aria-label="${esc(l.name)}"><div class="n"><b>${esc(l.name)}</b>${l.hint ? `<small>${esc(l.hint)}</small>` : ""}<span id="ki-s${i}">${kiStock(l)}</span></div>
+      <label class="fld">Menge (${esc(l.unit)})<input id="ki-q${i}" data-ki="${i}:qty" type="number" min="${l.stocked ? 1 : 0.01}" step="${l.stocked ? 1 : "any"}" inputmode="decimal" value="${esc(l.qty)}"></label>
+      <label class="fld">Preis netto (€)<input id="ki-p${i}" data-ki="${i}:price" type="number" min="0" step="0.01" inputmode="decimal" value="${esc((+l.price).toFixed(2))}"></label>
+      <button class="btn small" type="button" data-kidel="${i}" aria-label="${esc(l.name)} entfernen">Entfernen</button></div>`).join("") || `<p class="muted">Keine Position erkannt.</p>`}
+    ${unused.length ? `<label class="fld">Position ergänzen<select id="ki-add"><option value="">Aus der Preisliste wählen</option>${unused.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></label>` : ""}
+    ${r.lines.length ? `<p class="note" id="ki-sum">Summe netto ${eur2(kiSum())}. Die Preise stammen aus deiner Preisliste, soweit du sie nicht geändert hast.</p><button class="btn primary" type="button" id="kiOffer">Angebotsentwurf anlegen</button>` : ""}`}
+    <h2 class="sec">Antwort an den Kunden</h2>
+    ${r.replyMsg ? `<p class="ki-ok">${esc(r.replyMsg)} <a href="#automatik">Zum Postausgang</a></p>` : `
+    <label class="fld">Betreff<input id="ki-sub" data-ki="subject" maxlength="200" value="${esc(r.subject)}"></label>
+    <label class="fld">Text<textarea id="ki-body" data-ki="body" rows="11">${esc(r.body)}</textarea></label>
+    <p class="note">Änderst du oben Mengen oder Positionen, passe auch den Text an. Grußformel und Firmenangaben ergänzt Company OS. ${c?.email ? `Empfänger: ${esc(c.email)}. ${S.mail && !S.company.is_demo ? "Die E-Mail geht nach dem Klick sofort raus." : "Die E-Mail wird nicht verschickt, sie liegt danach im Postausgang."}` : "Bei diesem Kunden ist keine E-Mail-Adresse hinterlegt."}</p>
+    <div class="ki-act">${c?.email ? `<button class="btn primary" type="button" id="kiReply">${S.mail && !S.company.is_demo ? "Antwort senden" : "In den Postausgang legen"}</button>` : ""}<button class="btn" type="button" id="kiCopy">Text kopieren</button></div>`}</div>`;
+}
+async function kiGo() {
+  if (KIV.busy) return;
+  if (!KIV.cid) return showErr("#ki-err", "Bitte zuerst den Kunden wählen.");
+  const my = KIV; // Firma oder Anfrage kann inzwischen gewechselt haben
+  my.busy = true; my.res = null; my.sent = null; my.err = ""; kiDraw();
+  try {
+    const r = await api("POST", "/api/ki/vorschlag", { customerId: my.cid, text: my.text });
+    my.res = { ...r, cid: my.cid }; my.sent = r.sent;
+  } catch (e) { my.err = e.message; }
+  my.busy = false;
+  if (KIV !== my || cur !== "ki") return;
+  await loadKi().catch(() => kiDraw());
+  if (my.err) showErr("#ki-err", my.err); else $("#ki-res")?.focus();
+}
+async function kiClick(t) {
+  const del = t.closest("[data-kidel]");
+  if (del) { KIV.res.lines.splice(+del.dataset.kidel, 1); kiDraw(); return true; }
+  const fail = e => showErr("#ki-err", e.message);
+  switch (t.id) {
+    case "kiOn": case "kiOff":
+      try { await api("PUT", "/api/ki", { on: t.id === "kiOn" }); toast(t.id === "kiOn" ? "KI-Assistent ist eingeschaltet." : "KI-Assistent ist ausgeschaltet."); await refresh(); await loadKi(); } catch (e) { toast(e.message); }
+      return true;
+    case "kiNote": KIV.text = cust(KIV.cid)?.note || ""; KIV.sent = null; kiDraw(); return true;
+    case "kiGo": await kiGo(); return true;
+    case "kiPrev":
+      if (!KIV.cid) { showErr("#ki-err", "Bitte zuerst den Kunden wählen."); return true; }
+      try { const r = await api("POST", "/api/ki/vorschau", { customerId: KIV.cid, text: KIV.text }); KIV.sent = r.text; KIV.res = null; kiDraw(); } catch (e) { fail(e); }
+      return true;
+    case "kiOffer": case "kiReply": {
+      const my = KIV, r = my.res; t.disabled = true;
+      try {
+        if (t.id === "kiOffer") { const x = await api("POST", `/api/ki/${r.runId}/angebot`, { lines: r.lines.map(l => ({ service_id: l.service_id, qty: +l.qty, price: l.price })) }); r.offerNo = x.no; toast(x.message); }
+        else r.replyMsg = (await api("POST", `/api/ki/${r.runId}/antwort`, { subject: r.subject, body: r.body })).message;
+        await refresh(true); kiDraw();
+      } catch (e) { toast(e.message); t.disabled = false; }
+      return true;
+    }
+    case "kiCopy": copyText(KIV.res.body); return true;
+  }
+  return false;
+}
+function kiInput(t) {
+  if (t.id === "ki-t") { KIV.text = t.value; return; }
+  const k = t.dataset.ki; if (!k || !KIV?.res) return;
+  if (!k.includes(":")) { KIV.res[k] = t.value; return; }
+  const [i, f] = k.split(":"); KIV.res.lines[i][f] = t.value;
+  $("#ki-sum").textContent = `Summe netto ${eur2(kiSum())}. Die Preise stammen aus deiner Preisliste, soweit du sie nicht geändert hast.`;
+  $(`#ki-s${i}`).innerHTML = kiStock(KIV.res.lines[i]);
+}
+function kiChange(t) {
+  if (t.id === "ki-c") { const old = cust(KIV.cid)?.note || ""; KIV.cid = t.value; if (!KIV.text.trim() || KIV.text === old) KIV.text = cust(t.value)?.note || ""; KIV.sent = null; KIV.res = null; kiDraw(); }
+  if (t.id === "ki-add" && t.value) {
+    const s = S.services.find(x => x.id === t.value), my = KIV;
+    const add = a => { my.res.lines.push({ service_id: s.id, name: s.name, unit: a ? a.unit : s.unit, qty: 1, price: s.price, stocked: !!a, free: Infinity, hint: "" }); kiDraw(); };
+    const find = () => LG.articles.find(a => s.name === a.sku || s.name.startsWith(a.sku + " ·"));
+    if (LG) add(find()); else api("GET", "/api/lager").then(x => { LG = x; add(find()); }).catch(e => toast(e.message));
+  }
+}
+// Freigabe des KI-Dienstes für eine echte Firma (nur Plattform-Admin)
+function kiLiveDialog(co) {
+  if (co.ai_live_ok_at) {
+    modal(`<header><div><h2>KI-Freigabe für ${esc(co.name)} zurücknehmen?</h2></div></header><div class="body"><p style="margin:0">Der KI-Dienst bekommt danach keine Daten dieser Firma mehr. Bereits gesendete Anfragen löscht das nicht.</p></div><footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn danger solid" type="button" id="kl-off">Zurücknehmen</button></footer>`);
+    $("#kl-off").addEventListener("click", async () => { try { await api("PUT", `/api/admin/companies/${co.id}/ki`, { on: false }); closeModal(); toast("Freigabe zurückgenommen."); loadAdmin(); } catch (e) { toast(e.message); } });
+    return;
+  }
+  const points = ["Der Vertrag zur Auftragsverarbeitung mit Anthropic ist geprüft und gilt für diese Nutzung.", "Die Verarbeitung in den USA ist geprüft und zulässig.", "Der Inhaber der Firma ist einverstanden, und die Datenschutzerklärung nennt den KI-Dienst."];
+  modal(`<header><div><h2>KI-Dienst für ${esc(co.name)} freigeben</h2><div class="muted" style="font-size:12.5px">Danach können echte Kundenanfragen an Claude (Anthropic, USA) gehen</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="kl-err" role="alert" hidden></p>${points.map(p => `<label class="check"><input type="checkbox" data-kl> <span>${p}</span></label>`).join("")}<p class="note">Der Inhaber schaltet den Assistenten danach selbst ein. Die Freigabe steht im Änderungsprotokoll der Firma.</p></div>
+  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="kl-on">Freigeben</button></footer>`);
+  $("#kl-on").addEventListener("click", async () => {
+    if ([...document.querySelectorAll("[data-kl]")].some(x => !x.checked)) return showErr("#kl-err", "Bitte erst alle drei Punkte prüfen und bestätigen.");
+    try { await api("PUT", `/api/admin/companies/${co.id}/ki`, { on: true, confirm: true }); closeModal(); toast("KI-Dienst ist freigegeben."); loadAdmin(); } catch (e) { showErr("#kl-err", e.message); }
+  });
 }
 
 /* ---------- Website ---------- */
@@ -490,7 +625,7 @@ function adminTable() {
   return `<div class="card"><div class="toolbar"><div><h2>Firmen</h2><p class="hint" style="margin:0">Jede Firma hat eigene Daten und eigene Zugänge</p></div><div style="flex:1"></div><button class="btn" type="button" id="musterlauf">Musterlauf Oliven anlegen</button><button class="btn primary" type="button" id="addCompany">+ Firma mit Inhaber anlegen</button></div>
   <div class="tbl-wrap"><table><thead><tr><th>Firma</th><th>Ort</th><th>Inhaber</th><th class="r">Zugänge</th><th class="r">Kunden</th><th>Angelegt</th><th></th></tr></thead><tbody>
   ${ADMIN.map(c => `<tr><td><b style="font-weight:500">${esc(c.name)}</b>${c.is_demo ? ` <span class="pill warn">Beispiel</span>` : ""}</td><td>${esc(c.city)}</td><td class="muted">${esc(c.owners || "–")}</td><td class="r num">${c.users}</td><td class="r num">${c.customers}</td><td class="num muted">${fmtD(c.created_at)}</td>
-  <td class="r"><div class="row-actions"><button class="btn small" type="button" data-open-co="${c.id}">Öffnen</button><button class="btn small danger" type="button" data-del-co="${c.id}">Löschen</button></div></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Firmen.</td></tr>`}
+  <td class="r"><div class="row-actions">${c.is_demo ? "" : `<button class="btn small" type="button" data-kilive="${c.id}">${c.ai_live_ok_at ? "KI-Freigabe zurücknehmen" : "KI freigeben"}</button>`}<button class="btn small" type="button" data-open-co="${c.id}">Öffnen</button><button class="btn small danger" type="button" data-del-co="${c.id}">Löschen</button></div></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Firmen.</td></tr>`}
   </tbody></table></div><p class="note">Als Administrator kannst du jede Firma öffnen, zum Beispiel um bei der Einrichtung zu helfen. Das steht dann im Änderungsprotokoll der Firma.</p></div>${backupCard()}`;
 }
 function addCompanyDialog(presets) {
@@ -1042,7 +1177,7 @@ function showCustomer(c) {
    ${c.anonymized ? `<p class="note">Die Kontaktdaten wurden auf Wunsch gelöscht (Art. 17 DSGVO). Name und Belege bleiben wegen der Aufbewahrungspflicht.</p>` : ""}
    <h2 style="font-size:14px;margin:18px 0 6px">Belege</h2>
    ${ds.length ? `<div class="tbl-wrap" style="margin:0"><table><tbody>${ds.map(b => `<tr><td class="num">${esc(b.no)}</td><td class="muted">${esc(b.service)}</td><td class="r num">${eur2(b.gross)}</td><td>${docPill(b)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Noch keine Belege.</div>`}
-  </div><footer>${!c.anonymized ? `<button class="btn" type="button" id="cd-edit">Bearbeiten</button><button class="btn" type="button" id="cd-offer">+ Angebot</button><button class="btn" type="button" id="cd-order">+ Auftrag</button>` : ""}<button class="btn primary" type="button" data-close>Fertig</button></footer>`);
+  </div><footer>${!c.anonymized && S.ki ? `<button class="btn" type="button" data-kicust="${c.id}">Anfrage mit KI bearbeiten</button>` : ""}${!c.anonymized ? `<button class="btn" type="button" id="cd-edit">Bearbeiten</button><button class="btn" type="button" id="cd-offer">+ Angebot</button><button class="btn" type="button" id="cd-order">+ Auftrag</button>` : ""}<button class="btn primary" type="button" data-close>Fertig</button></footer>`);
   $("#cd-edit")?.addEventListener("click", () => customerForm(c));
   $("#cd-offer")?.addEventListener("click", () => offerForm(c.id));
   $("#cd-order")?.addEventListener("click", () => orderForm(c.id));
@@ -1138,15 +1273,15 @@ function render() {
   drawTour();
   const view = $("#view");
   // Die Formular-Vorschau nicht neu laden, solange man auf der Website-Seite bleibt
-  const key = cur + ":" + S.company.id;
-  if ((cur === "website" || (cur === "chatbot" && CB)) && view.dataset.key === key) return;
+  const key = cur + ":" + S.company.id + (cur === "ki" ? ":" + S.customers.length : "");
+  if ((cur === "website" || cur === "ki" || (cur === "chatbot" && CB)) && view.dataset.key === key) return;
   view.dataset.key = key;
   const ae = document.activeElement, fid = ae && ae.id && view.contains(ae) ? ae.id : null, sel = fid && ("selectionStart" in ae) ? [ae.selectionStart, ae.selectionEnd] : null, sy = window.scrollY;
-  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, automatik: vAuto, website: vWebsite, chatbot: vChatbot, datenschutz: vDS, team: vTeam, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
+  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, ki: vKi, automatik: vAuto, website: vWebsite, chatbot: vChatbot, datenschutz: vDS, team: vTeam, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
   window.scrollTo(0, sy);
 }
-function route() { const h = location.hash.slice(1); cur = h || "cockpit"; CB = null; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (!isGuest() && (cur === "lager" || cur === "belege")) LG = null; render(); }
+function route() { const h = location.hash.slice(1); cur = h || "cockpit"; CB = null; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (cur === "ki" && KIV) { if (!KIV.res && !KIV.busy) KIV.st = null; const v = $("#view"); if (v) v.dataset.key = ""; } if (!isGuest() && (cur === "lager" || cur === "belege")) LG = null; render(); }
 window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
 
 /* ---------- Rundgang für Demo-Besucher ---------- */
@@ -1344,6 +1479,9 @@ document.addEventListener("click", async e => {
   const nw = t.closest("[data-new]"); if (nw) { ({ kunde: customerForm, angebot: offerForm, auftrag: orderForm, import: importForm })[nw.dataset.new](); return; }
   const tr = t.closest("[data-cust]"); if (tr) { showCustomer(cust(tr.dataset.cust)); return; }
   const ml = t.closest("[data-mail]"); if (ml) { showMail(S.outbox.find(o => o.id === ml.dataset.mail)); return; }
+  if (cur === "ki" && !modalOpen() && await kiClick(t)) return;
+  const kc = t.closest("[data-kicust]"); if (kc) { kiOpen(kc.dataset.kicust); return; }
+  const kl = t.closest("[data-kilive]"); if (kl) { kiLiveDialog(ADMIN.find(x => x.id === kl.dataset.kilive)); return; }
   if (t.closest("[data-wizard]")) { openWizard(); return; }
   if (t.closest("[data-erase]")) { eraseDialog(); return; }
   if (t.closest("[data-logout]")) { try { await api("POST", "/api/auth/logout"); } catch (_) {} showLogin(); return; }
@@ -1437,8 +1575,9 @@ document.addEventListener("keydown", e => {
   }
 });
 document.addEventListener("submit", e => { if (e.target.id === "rcForm") { e.preventDefault(); recall($("#rcq").value); } });
-document.addEventListener("input", e => { if (e.target.id === "rcq") RC.q = e.target.value; if (e.target.id === "q") { filt.q = e.target.value; render(); } if (e.target.id === "lq") { lgQ = e.target.value; lgSel = null; render(); } if (e.target.id === "dq") { filt.dq = e.target.value; render(); } });
+document.addEventListener("input", e => { if (cur === "ki") kiInput(e.target); if (e.target.id === "rcq") RC.q = e.target.value; if (e.target.id === "q") { filt.q = e.target.value; render(); } if (e.target.id === "lq") { lgQ = e.target.value; lgSel = null; render(); } if (e.target.id === "dq") { filt.dq = e.target.value; render(); } });
 document.addEventListener("change", async e => {
+  if (cur === "ki") kiChange(e.target);
   if (e.target.dataset.flow) {
     const id = +e.target.dataset.flow, on = e.target.checked;
     run(() => api("PUT", `/api/flows/${id}`, { enabled: on }), on ? "Eingeschaltet." : "Ausgeschaltet.");
