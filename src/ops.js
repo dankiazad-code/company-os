@@ -305,7 +305,8 @@ function invoiceGaps(co, cu) {
 // Gibt den Satz für die Rückmeldung zurück.
 async function invoiceDelivered(c, ctx, orderId) {
   const co = ctx.company, d = await getDoc(c, co.id, orderId, true);
-  if (d.status !== 'in Arbeit' || !await flowOn(c, co.id, 5)) return '';
+  // In der Demo zum Anklicken schreibt das vorhandene Programm die Rechnung, wie in der Präsentation erzählt
+  if (d.status !== 'in Arbeit' || co.demo_expires_at || !await flowOn(c, co.id, 5)) return '';
   const gaps = co.is_demo ? [] : invoiceGaps(co, await getCustomer(c, co.id, d.customer_id));
   if (gaps.length) {
     await log(c, ctx, 5, `Rechnung zu ${d.no} wartet: Es fehlt ${gaps.join(', ')}`);

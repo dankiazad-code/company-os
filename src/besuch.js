@@ -156,8 +156,11 @@ async function cleanUp(c) {
 
 // Was ein Demo-Besucher ändern darf. Alles andere ist gesperrt, auch Funktionen, die später dazukommen.
 const ID = '[0-9a-f-]{36}';
-const ALLOWED = new RegExp(`^(/auth/logout|/demo-visit(/restart)?|/customers(/${ID})?|/documents(/${ID}/action)?|/orders(/import)?|/lager/.+)$`);
+const ALLOWED = new RegExp(`^(/auth/logout|/demo-visit(/restart)?|/customers(/${ID})?|/documents(/${ID}/(action|payment))?|/orders(/import)?|/lager/.+)$`);
 const mayWrite = path => ALLOWED.test(path);
+// Was er lesen darf: nur, was der Rundgang und die freien Bereiche brauchen. Neue Bereiche sind von selbst zu.
+const READABLE = new RegExp(`^(/me|/state|/lager(/.+)?|/customers/${ID}/export|/documents/${ID}/dunning|/export/invoices\\.csv)$`);
+const mayRead = path => READABLE.test(path);
 
 const tour = { ref: ORDER_REF, batch: RECALL_BATCH, csv: ORDER_CSV };
-module.exports = { switchOn, switchOff, linkOf, publicLink, validLink, startVisit, restartVisit, endVisit, cleanUp, mayWrite, tour, MAX_VISITS };
+module.exports = { switchOn, switchOff, linkOf, publicLink, validLink, startVisit, restartVisit, endVisit, cleanUp, mayWrite, mayRead, tour, MAX_VISITS };
