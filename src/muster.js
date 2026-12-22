@@ -6,6 +6,7 @@ const ops = require('./ops');
 const L = require('./lager');
 const N = require('./nachbestellung');
 const { seedTeam } = require('./team-muster');
+const X = require('./ablauf');
 
 const NAME = 'Musterhandel West · Demo';
 const GUEST_DEFAULT = 'geschaeftsfuehrung@musterhandel.demo';
@@ -45,6 +46,14 @@ async function addSecondOrder(c, ctx, oliven) {
   await N.setRule(c, ctx, bulgur.id, { reorder_at: 5, reorder_qty: 20, supplier: 'Mühle Muster · Demo' });
   await N.setRule(c, ctx, ajvar.id, { reorder_at: 4, reorder_qty: 10, supplier: 'Paprikahof · Demo' });
   await N.check(c, ctx);
+  // Eine Charge läuft in wenigen Tagen ab, eine ist es schon: Das zeigt die Ablaufwarnung
+  const inDays = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+  const hummus = await L.addArticle(c, ctx, { sku: 'DEMO-HU-01', name: 'Hummus natur', unit: 'Karton', per_unit: 6, base_unit: 'Becher', track_batch: true, price: 14.4, vat_rate: 7 });
+  for (const [qty, batch, days] of [[2, 'HU-D01', -3], [6, 'HU-D02', 5], [9, 'HU-D03', 24]]) {
+    const po = await L.addPurchaseOrder(c, ctx, { article_id: hummus.id, supplier: 'Feinkost Muster · Demo', qty_units: qty });
+    await L.receive(c, ctx, po.id, { location_id: loc.id, staff_id: mira.id, qty_units: qty, batch, best_before: inDays(days) });
+  }
+  await X.check(c, ctx);
   return order;
 }
 

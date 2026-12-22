@@ -67,7 +67,8 @@ function finishBlock(b) {
   return null;
 }
 function decisions() {
-  const out = S.reorders.map(r => ({ kind: "reorder", r }));
+  const out = S.reorders.map(r => ({ kind: "reorder", r })), exp = S.expiring.filter(x => !x.seen_at);
+  if (exp.length) out.unshift({ kind: "expiry", xs: exp }); // ein Eintrag für alle Chargen, damit nichts anderes verdrängt wird
   S.documents.filter(b => b.type === "Angebot" && b.status === "Entwurf").forEach(b => out.push({ kind: "offer", b }));
   S.documents.filter(b => S.billable.includes(b.id)).forEach(b => out.push({ kind: "bill", b }));
   // Zahlungserinnerungen gehen von selbst raus; nur ohne E-Mail-Adresse braucht es einen Brief
@@ -125,6 +126,48 @@ function reorderRuleDialog(id) {
      ${x.reorder_at !== null ? `<label class="fld full" style="flex-direction:row;gap:8px;align-items:center"><input id="rr-off" type="checkbox"> Für diesen Artikel ausschalten</label>` : ""}
      <p class="note full" style="margin:0 0 8px">Gerechnet wird mit freier Ware minus offene Aufträge plus schon bestellte Ware. Jetzt: ${esc(units(x.unit, x.available + x.inbound))}.</p>`,
     v => api("POST", `/api/lager/articles/${id}/reorder`, v("rr-off") ? { off: true } : { reorder_at: v("rr-at"), reorder_qty: v("rr-qty"), supplier: v("rr-sup"), supplier_email: v("rr-mail") }), "Speichern");
+}
+
+/* ---------- Ablaufende Ware ---------- */
+const WARN_DAYS = 30; // wie src/ablauf.js
+const expLeft = x => x.days < 0 ? (x.days === -1 ? "seit gestern abgelaufen" : `seit ${-x.days} Tagen abgelaufen`) : x.days === 0 ? "läuft heute ab" : x.days === 1 ? "läuft morgen ab" : `noch ${x.days} Tage`;
+const expQty = x => lgQty(x, x.stage === "abgelaufen" ? x.qty_base : x.free_base);
+function expiryItem(xs) {
+  const old = xs.filter(x => x.stage === "abgelaufen").length, x = xs[0], n = xs.length;
+  const title = n === 1 ? `${esc(x.name)}: ${expLeft(x)}` : old === n ? `${n} Chargen sind abgelaufen` : old ? `${old} ${old === 1 ? "Charge" : "Chargen"} abgelaufen, ${n - old} ${n - old === 1 ? "läuft" : "laufen"} bald ab` : `${n} Chargen laufen bald ab`;
+  return `<div class="item"><div class="grow"><b>${title}</b><span>${n === 1 ? `${esc(expQty(x))}${x.batch ? ` · Charge ${esc(x.batch)}` : ""}` : `${xs.slice(0, 2).map(y => `${esc(y.name)}${y.batch ? ` ${esc(y.batch)}` : ""}: ${expLeft(y)}`).join(" · ")}${n > 2 ? ` · und ${n - 2} weitere` : ""}`}</span></div><button class="btn small primary" data-expgo type="button">Ansehen</button></div>`;
+}
+function lgExpiryCard() {
+  if (!flowOn(12) || !LG.articles.some(a => a.track_batch)) return "";
+  const pill = { abgelaufen: "crit", dringend: "crit", bald: "warn" };
+  return `<div class="card" id="ablauf" style="scroll-margin-top:64px"><div class="toolbar"><div><h2>Ablaufende Ware</h2><p class="hint" style="margin:0">Kürzestes Mindesthaltbarkeitsdatum zuerst. Abgelaufene Ware ist für Kunden gesperrt, bis du sie ausbuchst.</p></div><div style="flex:1"></div><button class="btn small" type="button" data-expdays>Vorwarnzeit</button></div>
+  ${S.expiring.length ? `<div class="tbl-wrap"><table><thead><tr><th>Artikel</th><th>MHD</th><th>Haltbarkeit</th><th>Platz</th><th class="r">Menge</th><th><span class="sr">Aktionen</span></th></tr></thead><tbody>
+  ${S.expiring.map((x, i) => { const held = x.stage === "abgelaufen" ? x.qty_base - x.free_base : 0; return `<tr><td><b style="font-weight:500">${esc(x.name)}</b><br><span class="muted">${esc(x.sku)}${x.batch ? ` · Charge ${esc(x.batch)}` : ""}</span></td><td class="num">${fmtD(x.best_before)}</td><td><span class="pill ${pill[x.stage]}">${expLeft(x)}</span>${x.seen_at ? `<br><span class="muted" style="font-size:12px">gesehen${x.seen_by ? ` von ${esc(x.seen_by)}` : ""}</span>` : ""}</td><td>${esc(x.places.map(p => p.code).join(", "))}</td>
+    <td class="r num">${esc(expQty(x))}${held ? `<br><span class="pill crit">${esc(lgQty(x, held))} für Aufträge vorgesehen</span>` : ""}</td>
+    <td class="r"><div class="row-actions">${x.stage !== "abgelaufen" && !x.seen_at ? `<button class="btn small" type="button" data-expseen="${i}">Gesehen</button>` : ""}${x.places.some(p => p.free_base >= x.per_unit) ? `<button class="btn small" type="button" data-expoff="${i}">Ausbuchen</button>` : ""}</div></td></tr>`; }).join("")}
+  </tbody></table></div>` : `<div class="empty">Alles lange genug haltbar.</div>`}</div>`;
+}
+const expKey = x => ({ article_id: x.article_id, batch: x.batch, best_before: x.best_before });
+function expWriteOffDialog(x) {
+  if (lgNeedStaff()) return;
+  const places = x.places.filter(p => p.free_base >= x.per_unit), free = p => Math.floor(p.free_base / x.per_unit);
+  lgDialog(`${esc(x.name)} ausbuchen`, `${x.batch ? `Charge ${esc(x.batch)} · ` : ""}MHD ${fmtD(x.best_before)} · ${expLeft(x)}`,
+    `<label class="fld">Von Platz<select id="xo-loc">${places.map(p => `<option value="${p.location_id}">${esc(p.code)} · ${esc(units(x.unit, free(p)))} frei</option>`).join("")}</select></label>
+     <label class="fld">Menge (${esc(x.unit)})<input id="xo-qty" type="number" min="1" step="1" inputmode="numeric" value="${free(places[0])}"></label>
+     <label class="fld">Was passiert mit der Ware?<select id="xo-why"><option value="">Bitte auswählen</option>${["Entsorgt", "Gespendet", "Zurück an den Lieferanten", "Personalverkauf"].map(w => `<option>${w}</option>`).join("")}</select></label>
+     <label class="fld">Ausgebucht von<select id="xo-staff">${staffOpts()}</select></label>
+     <p class="note full" style="margin:0">Die Menge verschwindet damit aus dem Bestand. Das lässt sich nicht zurücknehmen.</p>`,
+    v => api("POST", "/api/lager/expiry/write-off", { ...expKey(x), location_id: v("xo-loc"), free_units: free(places.find(p => p.location_id === v("xo-loc"))), qty_units: +v("xo-qty"), reason: v("xo-why"), staff_id: v("xo-staff") }), "Ausbuchen");
+  $("#xo-loc").addEventListener("change", e => { $("#xo-qty").value = free(places.find(p => p.location_id === e.target.value)); });
+}
+function expDaysDialog() {
+  const arts = LG.articles.filter(a => a.track_batch);
+  lgDialog("Vorwarnzeit einstellen", "Wie früh das System vor dem Ablauf warnt",
+    `<label class="fld">Artikel<select id="xd-art">${arts.map(a => `<option value="${a.id}">${esc(a.sku)} · ${esc(a.name)}</option>`).join("")}</select></label>
+     <label class="fld">Tage vor Ablauf<input id="xd-days" type="number" min="1" max="730" step="1" inputmode="numeric" placeholder="${WARN_DAYS}" value="${arts[0].warn_days ?? ""}"></label>
+     <p class="note full" style="margin:0">Leer bedeutet ${WARN_DAYS} Tage. 7 Tage vor Ablauf und nach dem Ablauf kommt jeweils eine weitere Warnung.</p>`,
+    v => api("POST", `/api/lager/articles/${v("xd-art")}/warn-days`, { days: v("xd-days") }), "Speichern");
+  $("#xd-art").addEventListener("change", e => { $("#xd-days").value = lgArt(e.target.value).warn_days ?? ""; });
 }
 
 /* ---------- Icons, Ansichten ---------- */
@@ -248,7 +291,7 @@ function vCockpit() {
   <div class="grid c21">
     <div class="card chart"><h2>Umsatz der letzten 12 Monate</h2><p class="hint">Bezahlte Rechnungen nach Zahlungsmonat, netto</p>${paid.length ? revChart(paid) : `<div class="empty">Sobald die erste Rechnung bezahlt ist, erscheint hier der Umsatzverlauf.</div>`}</div>
     <div class="card"><h2>Braucht deine Entscheidung</h2><p class="hint">Alles andere erledigt das System</p>
-      <div class="decide">${dec.length ? dec.slice(0, 4).map(x => x.kind === "reorder" ? reorderItem(x.r) : x.kind === "offer"
+      <div class="decide">${dec.length ? dec.slice(0, 4).map(x => x.kind === "expiry" ? expiryItem(x.xs) : x.kind === "reorder" ? reorderItem(x.r) : x.kind === "offer"
         ? `<div class="item"><div class="grow"><b>Angebot ${esc(x.b.no)} freigeben</b><span>${esc(custName(x.b.customer_id))} · ${esc(x.b.service)} · ${eur(x.b.gross)}</span></div><button class="btn small primary" data-act="release" data-id="${x.b.id}" type="button">Freigeben</button></div>`
         : x.kind === "bill" ? `<div class="item"><div class="grow"><b>${esc(x.b.no)} berechnen</b><span>${esc(custName(x.b.customer_id))} · zugestellt, noch keine Rechnung</span></div><button class="btn small primary" data-act="finish" data-id="${x.b.id}" type="button">Rechnung erstellen</button></div>`
         : `<div class="item"><div class="grow"><b>${DUN[x.b.dun_next]} für ${esc(x.b.no)}?</b><span>${esc(custName(x.b.customer_id))} · ${eur2(openOf(x.b))} offen · ${daysSince(x.b.due)} Tage überfällig</span></div><button class="btn small" data-dun="${x.b.id}" type="button">Prüfen</button></div>`).join("") + (dec.length > 4 ? `<span class="muted" style="font-size:12.5px">und ${dec.length - 4} weitere unter Angebote & Rechnungen${S.reorders.length > 4 ? " und Lager & Versand" : ""}</span>` : "")
@@ -808,7 +851,8 @@ let LG = null;              // Lagerdaten der Firma
 let MUSTER_PENDING = null;  // nach dem Anlegen ohne geöffnete Firma: beim Schließen öffnen
 let lgSel = null;           // ausgewählter Kundenauftrag
 let lgQ = "";
-async function loadLager() { await fetchLager(); render(); }
+let expJump = false;        // aus dem Cockpit direkt zur Karte „Ablaufende Ware“ springen
+async function loadLager() { await fetchLager(); render(); if (expJump) { expJump = false; $("#ablauf")?.scrollIntoView({ block: "start" }); } }
 const lgArt = id => LG.articles.find(a => a.id === id);
 const lgLoc = id => LG.locations.find(l => l.id === id);
 const lgStaff = id => LG.staff.find(s => s.id === id);
@@ -889,6 +933,7 @@ function vLager() {
     || `<tr><td colspan="5" class="muted">${lgOrders().length ? "Keine Treffer." : "Noch kein Auftrag mit Lagerware. Lege oben einen Auftrag an oder lies Aufträge aus dem Warenwirtschaftsprogramm ein."}</td></tr>`}
   </tbody></table></div></div>
   ${S.reorders.length ? `<div class="card"><h2>Bestellvorschläge</h2><p class="hint">Diese Artikel haben ihren Meldebestand erreicht. Bestellt wird erst nach deiner Freigabe.</p><div class="decide">${S.reorders.map(reorderItem).join("")}</div></div>` : ""}
+  ${lgExpiryCard()}
   ${lgStockCard()}
   ${lgBatchCard()}
   ${lgRecallCard()}
@@ -959,7 +1004,7 @@ function lgStockCard() {
 function lgBatchCard() {
   const rows = LG.stockBatches.map(b => ({ ...b, a: lgArt(b.article_id), l: lgLoc(b.location_id) }))
     .sort((x, y) => (x.a?.sku || "").localeCompare(y.a?.sku || "") || (x.best_before ? +D(x.best_before) : Infinity) - (y.best_before ? +D(y.best_before) : Infinity) || (x.l?.code || "").localeCompare(y.l?.code || ""));
-  const age = ({ expired, best_before: bb }) => expired ? ` <span class="pill crit">abgelaufen</span>` : bb && D(bb) - now() < 30 * DAY ? ` <span class="pill warn">läuft bald ab</span>` : "";
+  const age = ({ expired, best_before: bb, a }) => expired ? ` <span class="pill crit">abgelaufen</span>` : bb && D(bb) - now() < (a?.warn_days ?? WARN_DAYS) * DAY ? ` <span class="pill warn">läuft bald ab</span>` : "";
   return `<div class="card"><h2>Bestand nach Charge</h2><p class="hint">Kürzestes Mindesthaltbarkeitsdatum zuerst, in dieser Reihenfolge wird zugeteilt. Abgelaufene Ware wird nie zugeteilt.</p>
   <div class="tbl-wrap"><table><thead><tr><th>Artikel</th><th>Charge</th><th>MHD</th><th>Platz</th><th class="r">Menge</th><th><span class="sr">Rückruf</span></th></tr></thead><tbody>
   ${rows.map(b => `<tr><td><b style="font-weight:500">${esc(b.a?.sku)}</b></td><td>${esc(b.batch || "–")}</td><td class="num">${b.best_before ? fmtD(b.best_before) + age(b) : "–"}</td><td>${esc(b.l?.code)}</td><td class="r num">${esc(lgQty(b.a, b.qty_base))}</td><td class="r">${b.batch ? `<button class="btn small" type="button" data-recall="${esc(b.batch)}" aria-label="Charge ${esc(b.batch)} verfolgen">Verfolgen</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">Noch kein Bestand.</td></tr>`}
@@ -991,6 +1036,7 @@ function lgRecallCard() {
   ${d ? `<div role="status"><p style="margin:0 0 6px"><b>Charge ${esc(d.batch)}:</b> Belieferte Kunden: ${new Set(d.shipped.map(x => x.customer_no)).size} · Ausgelieferte Einheiten: ${d.shipped.reduce((x, y) => x + y.units, 0)} · Noch im Haus: ${d.on_hand.reduce((x, y) => x + y.units, 0)} <span class="muted">· Stand ${fmtT(RC.at)}</span></p>${d.warning ? `<p class="err">${esc(d.warning)}</p>` : ""}</div>
   ${tbl("Ausgeliefert an", ["Kunde", "Auftrag", "Lieferschein", "Datum", ">Geliefert", ">Angenommen", ">Bruch", ">Fehlt"], d.shipped.map(x => `<tr><td><b style="font-weight:500">${esc(x.customer)}</b>${x.phone || x.email ? `<br><span class="muted">${esc([x.phone, x.email].filter(Boolean).join(" · "))}</span>` : ""}</td><td class="num">${esc(x.order_no)}</td><td class="num">${esc(x.dn_no)}</td><td class="num">${x.date ? fmtD(x.date) : "–"}</td><td class="r num">${esc(units(x.unit, x.units))}</td><td class="r num">${x.accepted === null ? "offen" : x.accepted}</td><td class="r num">${x.damaged}</td><td class="r num">${x.missing}</td></tr>`), "Diese Charge ging noch an keinen Kunden.")}
   ${tbl("Noch im Haus", ["Platz", "Artikel", ">Menge"], d.on_hand.map(x => `<tr><td>${esc(x.location)}</td><td>${esc(x.article)}</td><td class="r num">${esc(units(x.unit, x.units))}</td></tr>`), "Nichts mehr im Haus.")}
+  ${d.written_off.length ? tbl("Ausgebucht", ["Beleg", "Datum", "Grund", "Person", ">Menge"], d.written_off.map(x => `<tr><td class="num">${esc(x.no)}</td><td class="num">${fmtD(x.date)}</td><td>${esc(x.reason)}</td><td>${esc(x.staff || "–")}</td><td class="r num">${esc(units(x.unit, x.units))}</td></tr>`), "") : ""}
   ${tbl("Eingegangen von", ["Lieferant", "Eingang", "Artikel", "Datum", "MHD", ">Menge"], d.received.map(x => `<tr><td>${esc(x.supplier)}</td><td class="num">${esc(x.no)}</td><td>${esc(x.article)}</td><td class="num">${fmtD(x.date)}</td><td class="num">${x.best_before ? fmtD(x.best_before) : "–"}</td><td class="r num">${esc(units(x.unit, x.qty))}</td></tr>`), "Kein Wareneingang zu dieser Charge.")}` : ""}
   </div>`;
 }
@@ -1002,10 +1048,10 @@ function lgInboundCard() {
   </tbody></table></div></div>`;
 }
 function lgMovesCard() {
-  const kind = { eingang: "Eingang", entnahme: "Umlagerung", ausgang: "Ausgang" };
+  const kind = { eingang: "Eingang", entnahme: "Umlagerung", ausgang: "Ausgang", ausbuchung: "Ausbuchung" };
   return `<div class="card"><h2>Bewegungen</h2><p class="hint">Jede Bestandsänderung mit Beleg, Person und Zeit</p>
   <div class="tbl-wrap"><table><thead><tr><th>Zeit</th><th>Art</th><th>Beleg</th><th>Ware</th><th>Von → Nach</th><th class="r">Menge</th><th>Person</th></tr></thead><tbody>
-  ${LG.moves.slice(0, 12).map(m => `<tr><td class="num muted">${fmtDs(m.created_at)} ${fmtT(m.created_at)}</td><td>${kind[m.kind]}</td><td class="num">${esc(m.ref)}</td><td>${esc(lgArt(m.article_id)?.sku)}${m.batch ? `<br><span class="muted">${esc(m.batch)}</span>` : ""}</td><td>${esc(lgLoc(m.from_loc)?.code || "Lieferant")} → ${esc(lgLoc(m.to_loc)?.code || "Kunde")}</td><td class="r num">${esc(lgQty(lgArt(m.article_id), m.qty_base))}</td><td>${esc(lgName(m.staff_id))}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Bewegungen.</td></tr>`}
+  ${LG.moves.slice(0, 12).map(m => `<tr><td class="num muted">${fmtDs(m.created_at)} ${fmtT(m.created_at)}</td><td>${kind[m.kind]}</td><td class="num">${esc(m.ref)}</td><td>${esc(lgArt(m.article_id)?.sku)}${m.batch ? `<br><span class="muted">${esc(m.batch)}</span>` : ""}</td><td>${esc(lgLoc(m.from_loc)?.code || "Lieferant")} → ${esc(lgLoc(m.to_loc)?.code || (m.kind === "ausbuchung" ? m.reason : "Kunde"))}</td><td class="r num">${esc(lgQty(lgArt(m.article_id), m.qty_base))}</td><td>${esc(lgName(m.staff_id))}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Bewegungen.</td></tr>`}
   </tbody></table></div></div>`;
 }
 function lgMasterCard() {
@@ -1670,6 +1716,10 @@ document.addEventListener("click", async e => {
   const rok = t.closest("[data-reok]"); if (rok) { reorderDialog(S.reorders.find(r => r.id === rok.dataset.reok)); return; }
   const rno = t.closest("[data-reno]"); if (rno) { rno.disabled = true; try { toast((await api("POST", `/api/lager/reorders/${rno.dataset.reno}/reject`)).message); } catch (err) { toast(err.message); } await refresh(); return; }
   const rul = t.closest("[data-rule]"); if (rul) { reorderRuleDialog(rul.dataset.rule); return; }
+  if (t.closest("[data-expgo]")) { expJump = true; location.hash = "#lager"; return; }
+  if (t.closest("[data-expdays]")) { expDaysDialog(); return; }
+  const xo = t.closest("[data-expoff]"); if (xo) { expWriteOffDialog(S.expiring[+xo.dataset.expoff]); return; }
+  const xs = t.closest("[data-expseen]"); if (xs) { xs.disabled = true; try { toast((await api("POST", "/api/lager/expiry/seen", expKey(S.expiring[+xs.dataset.expseen]))).message); } catch (err) { toast(err.message); } await refresh(); return; }
   const pt = t.closest("[data-potext]"); if (pt) { poTextDialog(LG.purchaseOrders.find(p => p.id === pt.dataset.potext)); return; }
   const pc = t.closest("[data-pocancel]"); if (pc) {
     const po = LG.purchaseOrders.find(p => p.id === pc.dataset.pocancel);
