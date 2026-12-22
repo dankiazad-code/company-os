@@ -108,3 +108,18 @@ input[type=checkbox]{width:26px;height:26px;min-height:0;accent-color:var(--acce
 .scan-msg.good{background:#0a7450}.scan-msg.bad{background:#b92f26}
 .scan form{display:flex;gap:8px}.scan input{background:#fff;color:#14171c;flex:1;min-width:0}.scan .btn.primary{background:#1f4fd6;border-color:#1f4fd6;color:#fff}
 @media (prefers-reduced-motion:no-preference){.sheet{animation:up .18s ease-out}@keyframes up{from{transform:translateY(24px);opacity:0}}}
+
+.quick a{position:relative}.badge{position:absolute;top:6px;right:8px;min-width:22px;border-radius:99px;padding:2px 6px;background:var(--crit);color:var(--surface);font-size:12px;font-weight:700}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.three>*{min-width:0}
+.plan{overflow:auto;margin:10px 0;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}.plan svg{display:block;width:100%;height:auto;max-height:52vh}
+.plan-edit svg{max-height:none;height:auto;background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:38px 38px}
+.plan text{fill:var(--fg);text-anchor:middle;dominant-baseline:central;font-weight:600;pointer-events:none}.plan text.on{fill:var(--on-accent)}
+.p-shelf{fill:var(--line-2)}.p-shelf.next{fill:var(--accent-soft);stroke:var(--accent);stroke-width:.5}.p-shelf.on{fill:var(--accent)}.p-block{fill:var(--fg-3);opacity:.55}.p-start{fill:var(--auto)}
+.plan .p-start+text.on{fill:var(--surface)}
+.p-way{fill:none;stroke:var(--accent);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.p-way.later{opacity:.35;stroke-width:1.2;stroke-dasharray:2 2}.p-dot{fill:var(--accent)}.p-hit{fill:transparent;cursor:pointer}
+.msgs{display:flex;flex-direction:column;gap:8px;padding-bottom:98px}.msg{max-width:84%;align-self:flex-start;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:9px 13px}
+.msg.mine{align-self:flex-end;background:var(--accent-soft);border-color:transparent}.msg b{font-size:14px}.msg small{color:var(--fg-2);font-size:13px}.msg small button{border:0;background:none;padding:10px 4px;margin:-10px 0;color:var(--fg-2);text-decoration:underline}
+.chat-day{text-align:center;color:var(--fg-2);font-size:13px;margin:8px 0 0}
+.chat-form{position:fixed;left:0;right:0;bottom:var(--nav);z-index:4;display:flex;gap:8px;max-width:640px;margin:0 auto;padding:10px 16px 24px;background:var(--bg);border-top:1px solid var(--line)}
+.chat-form textarea{flex:1;min-height:50px;max-height:120px;resize:none;field-sizing:content}
+.stamp{width:100%;min-height:96px;font-size:24px;margin-bottom:12px}

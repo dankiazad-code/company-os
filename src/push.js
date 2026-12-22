@@ -41,7 +41,7 @@ function bundle(rows) {
     const k = JSON.stringify([r.company_id, r.tag || r.id, r.user_ids, r.except_user_id]);
     groups.set(k, [...(groups.get(k) || []), r]);
   }
-  return [...groups.values()].map(g => (g.length === 1 ? g[0] : { ...g[0], title: g[0].tag === 'auftrag' ? `${g.length} neue Aufträge` : `${g.length} neue Nachrichten`, body: g.slice(0, 5).map(x => x.body).join(', ') + (g.length > 5 ? ' …' : ''), url: '/app/' }));
+  return [...groups.values()].map(g => (g.length === 1 ? g[0] : { ...g[0], title: g[0].tag === 'auftrag' ? `${g.length} neue Aufträge` : `${g.length} neue Nachrichten`, body: g[0].tag === 'chat' ? g[0].body : g.slice(0, 5).map(x => x.body).join(', ') + (g.length > 5 ? ' …' : ''), url: g[0].tag === 'chat' ? g[0].url : '/app/' }));
 }
 
 const sendReal = (sub, payload, opts) => webpush.sendNotification(sub, payload, opts);

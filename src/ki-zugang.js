@@ -82,8 +82,10 @@ async function ask({ company, user = null, purpose, params }) {
   const why = blockedReason(company);
   if (why) throw new UserError(why, 403);
   const { model, limitUsd } = config();
-  const chars = JSON.stringify([params.system, params.messages, params.tools, params.output_config]).length;
-  const reserve = costOf(model, { input_tokens: chars / 2, output_tokens: params.max_tokens });
+  // Bilder zählen nach Fläche, nicht nach Dateigröße: höchstens rund 5.000 Token je Bild
+  let images = 0;
+  const chars = JSON.stringify([params.system, params.messages, params.tools, params.output_config], (k, v) => (v && v.type === 'base64' && v.data ? (images++, '') : v)).length;
+  const reserve = costOf(model, { input_tokens: chars / 2 + images * 5000, output_tokens: params.max_tokens });
   const runId = await tx(async c => {
     await c.query(`SELECT pg_advisory_xact_lock(hashtext('ki:' || $1::text))`, [company.id]);
     const u = await usage(c, company.id);
