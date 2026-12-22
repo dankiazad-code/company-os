@@ -478,6 +478,7 @@ async function overview(db, co) {
 }
 
 module.exports = {
+  lots,
   whNo, fmtQty, addArticle, updateArticle, addLocation, addStaff, addPurchaseOrder, setOrderArticle,
   receive, allocate, confirmPick, createDeliveryNote, handOver, confirmDelivery, clearDeviation,
   pickLines, traceBatch, traceCsv, checkedRows, overview,
