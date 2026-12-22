@@ -29,6 +29,7 @@ async function runAllTimedRules() {
   // Abgelaufene Demo-Besuche und Sitzungen aufräumen
   await db.tx(c => require('./besuch').cleanUp(c)).catch(e => console.error('[demo]', e.message));
   await db.q('DELETE FROM sessions WHERE expires_at < now()');
+  await require('./chatbot').purge(db.pool);
   return n;
 }
 

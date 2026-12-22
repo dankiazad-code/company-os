@@ -79,6 +79,7 @@ const I = {
   belege: ic('<path d="M6 2.5h9l4 4V21a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 21z"/><path d="M15 2.5V7h4M9 12h7M9 16h7"/>'),
   auto: ic('<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'),
   web: ic('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.6 5.7 3.6 9s-1.1 6.3-3.6 9c-2.5-2.7-3.6-5.7-3.6-9S9.5 5.7 12 3z"/>'),
+  chat: ic('<path d="M4 4.5h16a1 1 0 0 1 1 1V16a1 1 0 0 1-1 1h-8l-5 4v-4H4a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1z"/><path d="M8 9h8M8 12.5h5"/>'),
   dsgvo: ic('<path d="M12 2.5 4 5.5v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10v-6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/>'),
   team: ic('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-3.6 3.8-5.5 7-5.5s6 1.9 7 5.5"/>'),
   set: ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
@@ -94,13 +95,14 @@ function views() {
     { id: "lager", t: "Lager & Versand", sub: "Wareneingang, Bestand, Packen, Lieferschein, Übergabe", ic: I.lager },
     { id: "automatik", t: "Automatisierungen", sub: "Was ohne dich passiert, und der Postausgang", ic: I.auto },
     { id: "website", t: "Website-Formular", sub: "Anfragen von der Website landen direkt hier", ic: I.web },
+    { id: "chatbot", t: "Website-Chatbot", sub: "Beantwortet Fragen von Besuchern und nimmt Anfragen auf", ic: I.chat },
     { id: "datenschutz", t: "Datenschutz", sub: "Auskunft, Löschung, Protokoll", ic: I.dsgvo },
     { sep: true },
     { id: "team", t: "Team & Zugänge", sub: "Wer sich anmelden darf", ic: I.team },
   ];
   if (isOwner()) v.push({ id: "einstellungen", t: "Firma & Preise", sub: "Firmendaten, Rechnungsangaben, Leistungen", ic: I.set });
   v.push({ id: "konto", t: "Mein Zugang", sub: "Passwort und Zwei-Faktor-Anmeldung", ic: I.konto });
-  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "konto"].includes(x.id));
+  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "konto"].includes(x.id));
   if (ME?.user.isAdmin) v.push({ id: "admin", t: "Administration", sub: "Firmen und Inhaber-Zugänge anlegen", ic: I.admin });
   return v;
 }
@@ -289,6 +291,61 @@ function vWebsite() {
     <h2 style="margin-top:18px">In die eigene Website einbauen</h2><p class="hint">Diesen Code an der gewünschten Stelle einfügen</p>
     <div class="copyline"><input readonly value="${esc(embed)}" id="wEmbed" aria-label="Einbettungscode"><button class="btn small" type="button" data-copy="wEmbed">Kopieren</button></div>
     <p class="note">Schutz vor Spam: Pro Absender höchstens 5 Anfragen in 10 Minuten, dazu ein unsichtbares Fangfeld für Bots.</p></div></div>`;
+}
+
+/* ---------- Website-Chatbot ---------- */
+let CB = null, cbTopics = [];
+const cbRow = (a = {}) => `<div class="cbrow"><label class="fld">Frage<input data-c="question" maxlength="200" value="${esc(a.question || "")}"></label>
+  <label class="fld">Antwort<textarea data-c="answer" rows="3" maxlength="1200" placeholder="Ohne Antwort erscheint die Frage nicht im Chat">${esc(a.answer || "")}</textarea></label>
+  <label class="fld">Andere Wörter dafür<input data-c="keywords" maxlength="400" value="${esc(a.keywords || "")}" placeholder="durch Komma getrennt"></label><button class="btn small" type="button" data-cbdel>Entfernen</button></div>`;
+async function loadChatbot() {
+  const co = S.company.id;
+  try { const d = await api("GET", "/api/chatbot"); if (cur !== "chatbot" || S.company.id !== co) return; CB = d; CB.co = co; $("#view").dataset.key = ""; render(); } catch (e) { toast(e.message); }
+}
+function vChatbot() {
+  if (!CB || CB.co !== S.company.id) { CB = null; loadChatbot(); return `<div class="card"><p class="hint">Wird geladen …</p></div>`; }
+  const key = S.company.public_key, st = CB.settings, ro = isOwner() ? "" : "disabled";
+  const code = `<script src="${location.origin}/chat.js" data-key="${key}" async></` + `script>`, link = `${location.origin}/c/${key}`;
+  const sw = (id, on, t, sub, off) => `<div class="flow cbsw"><div><b>${t}</b><span>${sub}</span></div><label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""} ${ro || (off ? "disabled" : "")} aria-label="${t}"><i></i></label></div>`;
+  return `${banner()}<div class="grid c21"><div>
+  <div class="card" id="cbForm"><h2>Einstellungen</h2>
+    ${sw("cb-on", st.enabled, "Chat auf der Website zeigen", "Ausgeschaltet sieht ihn nur ihr hier in der Vorschau")}
+    ${sw("cb-ai", st.ai_enabled, "Freie Antworten mit KI", CB.aiBlocked ? esc(CB.aiBlocked) : "Versteht auch frei formulierte Fragen und andere Sprachen, antwortet nur aus den Angaben unten. Fragen gehen dafür an Anthropic.", CB.aiBlocked && !st.ai_enabled)}
+    <label class="fld">Begrüßung<input id="cb-greet" maxlength="300" value="${esc(st.greeting)}" placeholder="${esc(CB.defaultGreeting)}" ${ro}></label>
+    <label class="fld">Link zu eurer Datenschutzerklärung<input id="cb-priv" maxlength="500" value="${esc(st.privacy_url)}" placeholder="https://" ${ro}></label>
+    <h2 style="margin-top:18px">Antworten</h2><p class="hint">Der Chat sagt nur, was hier steht. Angebot, Preisfragen und Kontakt beantwortet er schon aus euren Firmendaten.</p>
+    <div id="cb-rows">${CB.answers.map(cbRow).join("")}</div>
+    ${isOwner() ? `<p class="err" id="cb-err" role="alert"></p><div class="cbbtns"><button class="btn" type="button" id="cb-add">Frage hinzufügen</button><button class="btn" type="button" id="cb-sug">Typische Fragen einfügen</button><button class="btn primary" type="button" id="cb-save">Speichern</button></div>` : ""}</div>
+  <div class="card" style="margin-top:16px"><h2>Fragen ohne Antwort</h2><p class="hint">Das wollten Besucher wissen, und der Chat wusste es nicht. Nach 30 Tagen gelöscht.</p>
+    ${CB.open.length ? CB.open.map(o => `<div class="cbopen"><span>${esc(o.text)}</span><small>${fmtD(o.created_at)}</small>${isOwner() ? `<button class="btn small" type="button" data-cbtake="${o.id}">Beantworten</button><button class="btn small" type="button" data-cbdrop="${o.id}">Löschen</button>` : ""}</div>`).join("") : `<p class="hint">Noch keine.</p>`}</div></div>
+  <div><div class="browser"><div class="chrome"><i></i><i></i><i></i><span class="url">Vorschau</span></div><iframe class="frame" style="height:560px" src="/c/${esc(key)}" title="Vorschau des Chats"></iframe></div>
+  <div class="card" style="margin-top:16px"><h2>In die Website einbauen</h2><p class="hint">Diese Zeile einmal auf der Website vor &lt;/body&gt; einfügen. Unten rechts erscheint dann der Chat.</p>
+    <div class="copyline"><input readonly value="${esc(code)}" id="cbCode" aria-label="Einbettungscode"><button class="btn small" type="button" data-copy="cbCode">Kopieren</button></div>
+    <h2 style="margin-top:18px">Direkter Link</h2><p class="hint">Für WhatsApp, E-Mail oder QR-Code, auch ohne Website</p>
+    <div class="copyline"><input readonly value="${esc(link)}" id="cbLink" aria-label="Link zum Chat"><button class="btn small" type="button" data-copy="cbLink">Kopieren</button></div>
+    <p class="note">Im Formular unter „Website-Formular“ erscheint der Chat von selbst, sobald er eingeschaltet ist.</p></div></div></div>`;
+}
+const cbRead = () => [...document.querySelectorAll("#cb-rows .cbrow")].map(r => Object.fromEntries([...r.querySelectorAll("[data-c]")].map(i => [i.dataset.c, i.value])));
+async function cbClick(t) {
+  const rows = $("#cb-rows");
+  if (t.id === "cb-add") { rows.insertAdjacentHTML("beforeend", cbRow()); rows.lastElementChild.querySelector("input").focus(); return; }
+  if (t.id === "cb-sug") {
+    const have = new Set(cbRead().map(x => x.question)), add = CB.suggestions.filter(x => !have.has(x.question));
+    rows.insertAdjacentHTML("beforeend", add.map(cbRow).join(""));
+    toast(!add.length ? "Alle typischen Fragen sind schon da." : S.company.is_demo ? "Eingefügt, mit erfundenen Beispielantworten. Jetzt speichern." : "Eingefügt. Bitte die Antworten ausfüllen und speichern."); return;
+  }
+  if (t.closest("[data-cbdel]")) { t.closest(".cbrow").remove(); return; }
+  const take = t.closest("[data-cbtake]"), drop = t.closest("[data-cbdrop]");
+  if (take) { const o = CB.open.find(x => x.id === take.dataset.cbtake); cbTopics.push(o.id); rows.insertAdjacentHTML("beforeend", cbRow({ question: o.text })); take.closest(".cbopen").remove(); rows.lastElementChild.querySelector("textarea").focus(); return; }
+  if (drop) { try { await api("DELETE", `/api/chatbot/open/${drop.dataset.cbdrop}`); drop.closest(".cbopen").remove(); } catch (e) { toast(e.message); } return; }
+  if (t.id === "cb-save") {
+    t.disabled = true;
+    try {
+      await api("PUT", "/api/chatbot", { enabled: $("#cb-on").checked, ai_enabled: $("#cb-ai").checked, greeting: $("#cb-greet").value, privacy_url: $("#cb-priv").value, answers: cbRead() });
+      for (const id of cbTopics.splice(0)) await api("DELETE", `/api/chatbot/open/${id}`);
+      toast("Gespeichert."); await loadChatbot();
+    } catch (e) { $("#cb-err").textContent = e.message; t.disabled = false; }
+  }
 }
 
 /* ---------- Datenschutz ---------- */
@@ -1073,14 +1130,14 @@ function render() {
   const view = $("#view");
   // Die Formular-Vorschau nicht neu laden, solange man auf der Website-Seite bleibt
   const key = cur + ":" + S.company.id;
-  if (cur === "website" && view.dataset.key === key) return;
+  if ((cur === "website" || (cur === "chatbot" && CB)) && view.dataset.key === key) return;
   view.dataset.key = key;
   const ae = document.activeElement, fid = ae && ae.id && view.contains(ae) ? ae.id : null, sel = fid && ("selectionStart" in ae) ? [ae.selectionStart, ae.selectionEnd] : null, sy = window.scrollY;
-  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, automatik: vAuto, website: vWebsite, datenschutz: vDS, team: vTeam, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
+  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, automatik: vAuto, website: vWebsite, chatbot: vChatbot, datenschutz: vDS, team: vTeam, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
   window.scrollTo(0, sy);
 }
-function route() { const h = location.hash.slice(1); cur = h || "cockpit"; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (!isGuest() && (cur === "lager" || cur === "belege")) LG = null; render(); }
+function route() { const h = location.hash.slice(1); cur = h || "cockpit"; CB = null; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (!isGuest() && (cur === "lager" || cur === "belege")) LG = null; render(); }
 window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
 
 /* ---------- Rundgang für Demo-Besucher ---------- */
@@ -1304,6 +1361,7 @@ document.addEventListener("click", async e => {
   const rc = t.closest("[data-recall]"); if (rc) { recall(rc.dataset.recall); return; }
   const shp = t.closest("[data-ship]"); if (shp) { lgSel = shp.dataset.ship; lgQ = ""; location.hash = "#lager"; return; }
   if (t.id === "musterlauf") { musterDialog(); return; }
+  if (t.closest("#cb-add,#cb-sug,#cb-save,[data-cbdel],[data-cbtake],[data-cbdrop]")) { cbClick(t); return; }
   const cp = t.closest("[data-copy]"); if (cp) { copyText($("#" + cp.dataset.copy).value); return; }
   // Team
   const ur = t.closest("[data-ureset]"); if (ur) {
@@ -1380,7 +1438,7 @@ document.addEventListener("change", async e => {
   if (e.target.id === "coSwitch") switchCompany(e.target.value);
 });
 // Website-Formular in der Vorschau meldet neue Anfrage
-window.addEventListener("message", e => { if (e.origin === location.origin && e.data && e.data.cos === "lead") { refresh(); toast("Neue Anfrage über das Website-Formular ist eingegangen."); } });
+window.addEventListener("message", e => { if (e.origin === location.origin && e.data && e.data.cos === "lead") { refresh(); toast("Neue Anfrage über die Website ist eingegangen."); } });
 // Regelmäßig neu laden: Änderungen anderer Nutzer und Ergebnisse der Automatik
 setInterval(() => { if (S && !modalOpen() && !busy && document.visibilityState === "visible" && !["einstellungen", "konto"].includes(cur)) refresh(true); }, 20000);
 document.addEventListener("visibilitychange", () => { if (S && document.visibilityState === "visible" && !modalOpen()) refresh(true); });

@@ -9,12 +9,14 @@ const { PRESETS, FLOWS, SOURCES } = require('./catalog');
 const { mailConfigured, flushOutbox } = require('./mail');
 const { createDemoCompany } = require('./demo');
 const render = require('./render');
-const { renderDocument, renderPublicForm, renderWarehouseDoc } = render;
+const { renderDocument, renderPublicForm, renderChat, renderWarehouseDoc } = render;
 const L = require('./lager');
 const { createMusterlauf } = require('./muster');
 const besuch = require('./besuch');
 const { importOrders } = require('./import');
 const { toCsv } = require('./csv');
+const Bot = require('./chatbot');
+const KI = require('./ki-zugang');
 const QR = require('qrcode');
 
 const { q, tx } = db;
@@ -31,12 +33,13 @@ app.disable('x-powered-by');
 
 // ---------- Sicherheits-Header ----------
 app.use((req, res, next) => {
+  const embeddable = /^\/[fc]\//.test(req.path); // Formular und Chatfenster dürfen in fremde Websites
   res.set({
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
-    'X-Frame-Options': req.path.startsWith('/f/') ? 'ALLOWALL' : 'DENY',
+    'X-Frame-Options': embeddable ? 'ALLOWALL' : 'DENY',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-    'Content-Security-Policy': req.path.startsWith('/f/')
+    'Content-Security-Policy': embeddable
       ? "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors *"
       : "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   });
@@ -651,6 +654,22 @@ app.post('/api/admin/companies/:id/delete', requireAuth, requireAdmin, wrap(asyn
   res.json({ ok: true });
 }));
 
+// ---------- Chatbot: Pflege ----------
+app.get('/api/chatbot', requireAuth, requireCompany, wrap(async (req, res) => {
+  const bot = await Bot.load(db.pool, req.company);
+  const open = await q('SELECT id, text, created_at FROM chat_open_questions WHERE company_id=$1 ORDER BY created_at DESC LIMIT 50', [req.company.id]);
+  res.json({ settings: bot.settings, answers: bot.answers, builtIn: bot.entries.slice(bot.answers.filter(a => a.answer).length), open: open.rows,
+    suggestions: Bot.suggestionsFor(req.company), defaultGreeting: Bot.defaultGreeting(req.company), aiBlocked: KI.blockedReason(req.company) });
+}));
+app.put('/api/chatbot', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  await tx(c => Bot.save(c, ctxOf(req), req.body || {}));
+  res.json({ ok: true });
+}));
+app.delete('/api/chatbot/open/:id', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  await q('DELETE FROM chat_open_questions WHERE id::text=$1 AND company_id=$2', [req.params.id, req.company.id]);
+  res.json({ ok: true });
+}));
+
 // ---------- Öffentliches Anfrageformular (Website) ----------
 const leadLimiter = A.rateLimiter(5, 10 * 60e3);
 app.use('/api/public', (req, res, next) => {
@@ -687,6 +706,51 @@ app.get('/f/:key', wrap(async (req, res) => {
   if (!co) return res.status(404).send('Formular nicht gefunden.');
   const s = await q('SELECT id, name, price, unit FROM services WHERE company_id=$1 ORDER BY position, name', [co.id]);
   res.type('html').send(renderPublicForm(co, s.rows, PRESETS));
+}));
+
+// ---------- Öffentliches Chatfenster (Website) ----------
+const chatLimiter = A.rateLimiter(30, 10 * 60e3);
+// Eingeschaltet für alle; ausgeschaltet nur als Vorschau für angemeldete Nutzer dieser Firma
+async function publicBot(req) {
+  const co = await publicCompany(req.params.key);
+  if (!co) return null;
+  const bot = await Bot.load(db.pool, co);
+  if (!bot.settings.enabled) {
+    if (!req.user) await loadSession(req);
+    if (!req.user || req.sessionCompanyId !== co.id) return null;
+  }
+  return { co, bot };
+}
+app.get('/api/public/chat/:key', wrap(async (req, res) => {
+  const x = await publicBot(req);
+  if (!x) return res.status(404).json({ error: 'Der Chat ist gerade nicht verfügbar.' });
+  res.json(Bot.publicConfig(x.co, x.bot));
+}));
+app.post('/api/public/chat/:key', wrap(async (req, res) => {
+  if (!chatLimiter(req.ip)) return res.status(429).json({ error: 'Das waren viele Fragen auf einmal. Bitte versuchen Sie es in ein paar Minuten erneut.' });
+  const x = await publicBot(req);
+  if (!x) return res.status(404).json({ error: 'Der Chat ist gerade nicht verfügbar.' });
+  res.json(await Bot.reply(db.pool, x.co, x.bot, req.body?.messages));
+}));
+app.post('/api/public/chat/:key/lead', wrap(async (req, res) => {
+  if (!leadLimiter(req.ip)) return res.status(429).json({ error: 'Zu viele Anfragen. Bitte später erneut versuchen.' });
+  const x = await publicBot(req);
+  if (!x) return res.status(404).json({ error: 'Der Chat ist gerade nicht verfügbar.' });
+  const b = req.body || {};
+  if (b.website) return res.json({ ok: true }); // Honeypot gegen Bots
+  if (!b.consent) throw new UserError('Bitte bestätigen Sie die Einwilligung.');
+  if (!ops.str(b.email) && !ops.str(b.phone)) throw new UserError('Bitte E-Mail oder Telefon angeben.');
+  const r = await tx(c => ops.createCustomer(c, { company: x.co, user: null, ip: req.ip, label: 'Website-Chat' }, {
+    name: b.company || b.name, contact: b.name, email: b.email, phone: b.phone,
+    source: 'Website', consent: true, note: Bot.leadNote(b.message, b.messages),
+  }, { viaWebsite: 'den Website-Chat' }));
+  flushOutbox().catch(() => {});
+  res.json({ ok: true, no: r.customer.no });
+}));
+app.get('/c/:key', wrap(async (req, res) => {
+  const x = await publicBot(req);
+  if (!x) return res.status(404).type('text').send('Der Chat ist gerade nicht verfügbar.');
+  res.type('html').send(renderChat(x.co, Bot.publicConfig(x.co, x.bot)));
 }));
 
 // ---------- Demo zum Anklicken ----------
