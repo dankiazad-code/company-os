@@ -18,8 +18,8 @@ const dateOrNull = v => {
   return s;
 };
 
-// Belegnummern. Standard: WE-2026-001 usw. Musterfirma: DEMO-WE-01, DEMO-PL-01, DEMO-LS-3001, DEMO-BE-1001.
-const MUSTER = { WE: n => `DEMO-WE-${String(n).padStart(2, '0')}`, PL: n => `DEMO-PL-${String(n).padStart(2, '0')}`, LS: n => `DEMO-LS-${3000 + n}`, BE: n => `DEMO-BE-${1000 + n}` };
+// Belegnummern. Standard: WE-2026-001 usw. Musterfirma: DEMO-WE-01, DEMO-PL-01, DEMO-LS-3001, DEMO-BE-1001, DEMO-AU-01.
+const MUSTER = { WE: n => `DEMO-WE-${String(n).padStart(2, '0')}`, PL: n => `DEMO-PL-${String(n).padStart(2, '0')}`, LS: n => `DEMO-LS-${3000 + n}`, BE: n => `DEMO-BE-${1000 + n}`, AU: n => `DEMO-AU-${String(n).padStart(2, '0')}` };
 async function whNo(c, co, kind) {
   if (co.wh_style !== 'muster') return ops.nextNo(c, co.id, kind);
   const r = await c.query(
@@ -429,6 +429,10 @@ async function traceBatch(db, co, batchIn) {
        JOIN customers cu ON cu.id=d.customer_id JOIN articles a ON a.id=pl.article_id
       WHERE pl.company_id=$1 AND lower(pl.batch)=lower($2) AND dn.handed_at IS NOT NULL
       GROUP BY cu.id, d.id, dn.id, a.id, pl.article_id ORDER BY dn.handed_at, dn.no`, [co.id, batch])).rows;
+  const written_off = (await db.query(
+    `SELECT m.ref AS no, m.created_at AS date, m.reason, m.article_id, a.sku || ' · ' || a.name AS article, a.unit, (m.qty_base / a.per_unit)::int AS units, s.name AS staff
+       FROM stock_moves m JOIN articles a ON a.id=m.article_id LEFT JOIN staff s ON s.id=m.staff_id
+      WHERE m.company_id=$1 AND m.kind='ausbuchung' AND lower(m.batch)=lower($2) ORDER BY m.created_at`, [co.id, batch])).rows;
   if (!received.length && !shipped.length) throw new UserError(`Die Charge ${batch} ist nicht bekannt. Bitte die Schreibweise prüfen.`, 404);
   const ids = [...new Set([...received, ...shipped].map(r => r.article_id))];
   const arts = new Map((await db.query('SELECT * FROM articles WHERE id = ANY($1::uuid[])', [ids])).rows.map(a => [a.id, a]));
@@ -439,7 +443,7 @@ async function traceBatch(db, co, batchIn) {
   });
   // Ältere Buchungen können eine Charge überzogen haben; dann ist die Zuordnung zu Kunden nicht sicher.
   const off = [...new Set((await lots(db, co.id, ids, { raw: true })).filter(l => l.qty < 0).map(l => arts.get(l.article_id).sku))];
-  return { batch: (received[0] || {}).batch || batch, received, shipped, on_hand,
+  return { batch: (received[0] || {}).batch || batch, received, shipped, on_hand, written_off,
     warning: off.length ? `Achtung: Bei ${off.join(', ')} wurde früher mehr aus einer Charge gebucht, als eingegangen war. Bitte bei einem Rückruf auch die Empfänger der anderen Chargen dieses Artikels prüfen.` : '' };
 }
 const csvDay = d => (d ? ops.fmtD(d) : '');
@@ -448,6 +452,7 @@ function traceCsv(t) {
   for (const r of t.received) rows.push(['Eingang', t.batch, r.no, '', '', r.supplier, '', '', r.article, csvDay(r.date), csvDay(r.best_before), r.qty, '', '', '']);
   for (const r of t.shipped) rows.push(['Ausgeliefert', t.batch, r.dn_no, r.order_no, r.customer_ref, r.customer, r.phone, r.email, r.article, csvDay(r.date), '', r.units, r.accepted ?? 'noch nicht bestätigt', r.damaged, r.missing]);
   for (const r of t.on_hand) rows.push(['Bestand', t.batch, '', '', '', r.location, '', '', r.article, '', csvDay(r.best_before), r.units, '', '', '']);
+  for (const r of t.written_off) rows.push(['Ausgebucht', t.batch, r.no, '', '', r.reason, '', '', r.article, csvDay(r.date), '', r.units, '', '', '']);
   if (t.warning) rows.push(['Hinweis', t.warning]);
   return rows;
 }
@@ -492,7 +497,7 @@ async function overview(db, co) {
 }
 
 module.exports = {
-  int, lots, whNo, fmtQty, addArticle, updateArticle, addLocation, addStaff, addPurchaseOrder, cancelPurchaseOrder, setOrderArticle,
+  int, lots, lockArticles, whNo, fmtQty, addArticle, updateArticle, addLocation, addStaff, addPurchaseOrder, cancelPurchaseOrder, setOrderArticle,
   receive, allocate, confirmPick, createDeliveryNote, handOver, confirmDelivery, clearDeviation,
   pickLines, traceBatch, traceCsv, checkedRows, overview,
 };

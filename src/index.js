@@ -4,6 +4,7 @@ const db = require('./db');
 const A = require('./auth');
 const ops = require('./ops');
 const N = require('./nachbestellung');
+const X = require('./ablauf');
 const { flushOutbox } = require('./mail');
 const team = require('./team');
 const schulung = require('./schulung');
@@ -30,7 +31,7 @@ async function runAllTimedRules() {
   for (const co of cos) {
     try {
       const ctx = { company: co, user: null, label: 'Automatik' };
-      n += await db.tx(async c => await ops.runTimedRules(c, ctx) + await N.check(c, ctx));
+      n += await db.tx(async c => await ops.runTimedRules(c, ctx) + await N.check(c, ctx) + await X.check(c, ctx));
     } catch (e) { console.error('[automatik]', co.id, e.message); }
   }
   await mobil.cleanup(db);
