@@ -4,6 +4,8 @@ const db = require('./db');
 const A = require('./auth');
 const ops = require('./ops');
 const { flushOutbox } = require('./mail');
+const team = require('./team');
+const schulung = require('./schulung');
 
 async function bootstrapAdmin() {
   const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -28,6 +30,8 @@ async function runAllTimedRules() {
   }
   // Abgelaufene Sitzungen aufräumen
   await db.q('DELETE FROM sessions WHERE expires_at < now()');
+  await team.purgeSick(db.pool);
+  await schulung.cleanFiles();
   return n;
 }
 

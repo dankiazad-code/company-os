@@ -32,6 +32,16 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 - **Austausch mit dem Warenwirtschaftsprogramm**:
   - Aufträge einlesen (`POST /api/orders/import`): CSV in UTF-8 mit `bestellnummer; kunde; artikel; menge; preis` (Preis optional), höchstens 2.000 Zeilen, mit Probelauf. `kunde` ist die Kundennummer oder der genaue Name, `artikel` die Artikelnummer. Dieselbe Bestellnummer eines Kunden wird nie doppelt angelegt.
   - Geprüfte Liefermengen ausgeben (`GET /api/lager/delivery-notes.csv`): nur zugestellte Lieferungen ohne offene Abweichung.
+- **Schichtplan**:
+  - Wochenplan je Person, offene Schichten, Entwurf und Freigabe, Vorwoche kopieren.
+  - Hinweise nach Arbeitszeitgesetz: über 10 Stunden, zu kurze Pause, unter 11 Stunden Ruhezeit. Sie warnen nur.
+  - Tausch: Schicht abgeben oder gegen eine andere tauschen. Erst sagt die andere Person zu, dann genehmigt der Inhaber.
+- **Urlaub und Krankmeldung**:
+  - Urlaub beantragen und genehmigen, mit Urlaubskonto. Gezählt werden Arbeitstage ohne bundesweite Feiertage.
+  - Krankmeldung nur mit Beginn und voraussichtlichem Ende. Einen Grund lässt auch die Datenbank nicht zu.
+  - Krankmeldungen sehen nur die Person selbst und der Inhaber, nicht der Plattform-Administrator und nicht das Team. Im Protokoll steht neutral „Abwesenheit bearbeitet“. Löschung 24 Monate nach dem Ende.
+  - Genehmigter Urlaub und gesehene Krankmeldungen öffnen die betroffenen Schichten.
+- **Schulungen**: Schritte und eigenes Video (MP4/WebM, höchstens 300 MB), Nachweis je Person, neue Bestätigung nach Änderungen. Drei Textvorlagen zum Anpassen.
 - **Musterlauf für Vorführungen** (Administration → „Musterlauf Oliven anlegen“): legt die Musterfirma „Musterhandel West · Demo“, den Kundenauftrag über 4 Kartons und einen Gast-Zugang (Rolle Mitarbeiter) in einem Schritt an. Auf Wunsch kommt ein zweiter Auftrag mit drei Artikeln dazu, bei dem zwei Chargen verteilt werden. Erneutes Anlegen ersetzt die alte Musterfirma.
 - **Postausgang**: Jede E-Mail an Kunden wird gespeichert. Mit eingerichtetem Mailserver gehen sie automatisch raus. Ohne Mailserver bleiben sie sichtbar und lassen sich im Mailprogramm öffnen.
 - **Website-Formular**:
@@ -51,6 +61,8 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 - Vor dem Update auf Positionen wurde bei der Entnahme immer die älteste Charge eingetragen. Für diese alten Lieferungen ist die Zuordnung zu Kunden bei einem Rückruf nicht sicher; wo eine Charge dadurch überzogen ist, steht auf der Rückrufliste ein Hinweis.
 - Keine E-Rechnung (ZUGFeRD/XRechnung) und kein automatischer Bankabgleich. Zahlungen bucht man mit „Zahlung buchen“.
 - Kein Logo-Upload.
+- Urlaub nur in ganzen Tagen, ohne Resturlaub aus dem Vorjahr und ohne Feiertage einzelner Bundesländer. Eine Krankmeldung im Urlaub schreibt keine Urlaubstage gut.
+- Tausch und Anträge lösen noch keine Benachrichtigung aus, sie erscheinen als Zahl im Schichtplan.
 
 ## Betrieb auf einem Server (empfohlen: Hetzner, Standort Deutschland)
 
@@ -101,6 +113,7 @@ Die SMTP-Angaben eines Anbieters in die `.env` eintragen, z. B. Brevo, Mailjet o
 ## Datensicherung
 
 - Der Dienst `backup` sichert die Datenbank jede Nacht um 2 Uhr nach `./backups/` und behält 30 Tage.
+- Schulungsvideos liegen im Volume `media` und werden nach `./backups/media/` kopiert. Dort bleiben sie auch nach dem Löschen in der Anwendung.
 - Für eine Kopie außer Haus sollte `./backups/` zusätzlich gesichert werden, z. B. mit restic auf eine Hetzner Storage Box.
 
 **Wiederherstellen:**
@@ -152,6 +165,9 @@ Aufbau:
 | `src/ops.js` | Fachlogik und Automatisierungen |
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
+| `src/team.js`, `src/team-regeln.js` | Schichtplan, Tausch, Abwesenheiten, Rechenregeln |
+| `src/schulung.js` | Schulungen und Videos |
+| `public/team.js`, `public/team.css` | Oberfläche dafür, auch für die Handy-App: `CosTeam.render(el, ctx)` |
 | `src/auth.js` | Passwörter und TOTP |
 | `src/demo.js` | Beispielfirma |
 | `src/render.js` | Belege und Formular |

@@ -2,7 +2,7 @@
 #   db      PostgreSQL 16 (Daten im Volume "pgdata")
 #   app     Company OS
 #   caddy   HTTPS mit automatischem Zertifikat (Let's Encrypt)
-#   backup  tägliche Datenbanksicherung nach ./backups (30 Tage aufbewahrt)
+#   backup  tägliche Datenbanksicherung nach ./backups (30 Tage aufbewahrt), Schulungsvideos nach ./backups/media
 # Start:  cp .env.example .env  (ausfüllen)  &&  docker compose up -d --build
 
 services:
@@ -39,6 +39,8 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-}
       TZ: Europe/Berlin
+    volumes:
+      - media:/media
 
   caddy:
     image: caddy:2-alpine
@@ -69,10 +71,12 @@ services:
       TZ: Europe/Berlin
     volumes:
       - ./backups:/backups
+      - media:/media:ro
       - ./scripts/backup-loop.sh:/backup-loop.sh:ro
     entrypoint: ["sh", "/backup-loop.sh"]
 
 volumes:
   pgdata:
+  media:
   caddy_data:
   caddy_config:
