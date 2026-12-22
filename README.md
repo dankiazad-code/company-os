@@ -14,10 +14,10 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 - **Automatisierungen** (einzeln schaltbar):
   - Anfrage führt zum Angebotsentwurf.
   - Ein angenommenes Angebot wird zum Auftrag.
-  - Ein erledigter Auftrag wird zur Rechnung.
+  - Bestätigt das Lager die Zustellung ohne Abweichung oder ist die Abweichung geklärt, entsteht die Rechnung von selbst. Fehlen Pflichtangaben (Anschrift, Steuernummer), wartet sie im Cockpit. Aufträge ohne Lagerware werden mit „Erledigt“ zur Rechnung.
   - Eine bezahlte Rechnung löst die Dankes-E-Mail mit Bewertungslink aus.
   - Nach 3 Tagen wird automatisch nachgefasst.
-  - Nach 14 Tagen geht eine Zahlungserinnerung raus. Ab 28 Tagen wartet die 2. Mahnung auf Freigabe.
+  - 3 Tage nach Fälligkeit geht eine Zahlungserinnerung raus. 14 und 28 Tage nach Fälligkeit warten die 1. und 2. Mahnung auf Freigabe. Zahlungsziel, Fristen, Gebühren und Verzugszinsen stehen unter „Firma & Preise“, ein eigenes Zahlungsziel beim Kunden. Gemahnt wird nur der offene Rest; strittige Rechnungen bekommen einen Mahnstopp.
   - Die Fristen prüft der Server alle 10 Minuten.
 - **Lager und Versand**:
   - Artikel mit Verpackungseinheit (z. B. Karton zu 12 Gläsern), Charge und Mindesthaltbarkeit, Lagerplätze, Lager-Team.
@@ -49,7 +49,7 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 
 - Keine Teillieferungen: Je Auftrag gibt es eine Entnahme und einen Lieferschein. Abgelehnte Ware wird nicht automatisch zurückgebucht.
 - Vor dem Update auf Positionen wurde bei der Entnahme immer die älteste Charge eingetragen. Für diese alten Lieferungen ist die Zuordnung zu Kunden bei einem Rückruf nicht sicher; wo eine Charge dadurch überzogen ist, steht auf der Rückrufliste ein Hinweis.
-- Keine E-Rechnung (ZUGFeRD/XRechnung) und kein automatischer Bankabgleich. Zahlungen bucht man mit „Zahlung buchen“.
+- Keine E-Rechnung (ZUGFeRD/XRechnung) und kein automatischer Bankabgleich. Zahlungen und Teilzahlungen bucht man mit „Zahlung buchen“.
 - Kein Logo-Upload.
 
 ## Betrieb auf einem Server (empfohlen: Hetzner, Standort Deutschland)

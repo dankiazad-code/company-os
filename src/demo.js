@@ -102,10 +102,19 @@ async function createDemoCompany(user, presetKey, ip) {
       await c.query(`UPDATE customers SET stage='Kunde' WHERE id=$1`, [cu.id]);
       await L(5, `Auftrag ${ab.no} erledigt: Rechnung ${re.no} über ${ops.eur(re.gross)} automatisch erstellt`, tFin);
       // Einige Rechnungen bleiben offen (für Mahnwesen und offene Posten)
-      if (age <= 60 && i % 2 !== 0) continue;
-      if (i === 4 || i === 11) continue;
+      if ((age <= 60 && i % 2 !== 0) || i === 4 || i === 11) {
+        // Die Erinnerung ging damals pünktlich raus; ältere Rechnungen warten jetzt auf die 1. Mahnung
+        const tRem = new Date(re.due.getTime() + 3 * DAY);
+        if (tRem < now - 7 * DAY) {
+          await c.query('UPDATE documents SET reminded=1, dun_at=$2 WHERE id=$1', [re.id, tRem]);
+          await c.query('INSERT INTO dunnings(company_id, document_id, level, open, pay_until, mailed, created_at) VALUES ($1,$2,1,$3,$4,true,$5)', [co.id, re.id, re.gross, new Date(tRem.getTime() + 7 * DAY), tRem]);
+          await L(7, `Zahlungserinnerung zu ${re.no} an ${cu.name} per E-Mail erstellt`, tRem);
+        }
+        continue;
+      }
       const tPaid = new Date(Math.min(tFin.getTime() + (4 + Math.floor(rand() * 14)) * DAY, now - DAY));
-      await c.query(`UPDATE documents SET status='bezahlt', paid_at=$2, reminded=CASE WHEN $2 - date > interval '14 days' THEN 1 ELSE 0 END WHERE id=$1`, [re.id, tPaid]);
+      await c.query(`UPDATE documents SET status='bezahlt', paid=gross, paid_at=$2 WHERE id=$1`, [re.id, tPaid]);
+      await c.query('INSERT INTO payments(company_id, document_id, amount, paid_at, created_by) VALUES ($1,$2,$3,$4,$5)', [co.id, re.id, re.gross, tPaid, user.id]);
       await L(6, `Zahlung ${ops.eur(re.gross)} von ${cu.name} gebucht, ${re.no} bezahlt`, tPaid, true);
       await L(8, `Dankes-E-Mail mit Bewertungslink an ${cu.name} erstellt`, tPaid);
     }

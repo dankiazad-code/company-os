@@ -11,6 +11,7 @@ const { createDemoCompany } = require('./demo');
 const render = require('./render');
 const { renderDocument, renderPublicForm, renderWarehouseDoc } = render;
 const L = require('./lager');
+const M = require('./mahnung');
 const { createMusterlauf } = require('./muster');
 const { importOrders } = require('./import');
 const { toCsv } = require('./csv');
@@ -259,10 +260,13 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
   const flowsOn = {};
   for (const f of FLOWS) flowsOn[f.id] = true;
   for (const r of flows.rows) flowsOn[r.flow_id] = r.enabled;
+  await M.attach(db.pool, req.company, documents.rows, flowsOn[7]);
+  // Zugestellt und geklärt, aber noch nicht berechnet
+  const billable = (await q(`SELECT d.id FROM documents d JOIN delivery_notes dn ON dn.order_id=d.id WHERE d.company_id=$1 AND d.type='Auftrag' AND d.status='in Arbeit' AND dn.delivered_at IS NOT NULL AND dn.deviation<>'offen'`, [id])).rows.map(r => r.id);
   res.json({
     company: req.company, role: req.role,
     services: services.rows, customers: customers.rows, documents: documents.rows,
-    log: log.rows, flowsOn, outbox: outbox.rows,
+    billable, log: log.rows, flowsOn, outbox: outbox.rows,
     audit: ['owner', 'admin'].includes(req.role) ? auditR.rows : [],
     catalog: { presets: PRESETS, flows: FLOWS, sources: SOURCES },
     mail: mailConfigured(), serverTime: new Date().toISOString(),
@@ -318,6 +322,10 @@ app.put('/api/flows/:id', requireAuth, requireCompany, requireOwner, wrap(async 
   res.json({ ok: true });
 }));
 
+app.put('/api/billing', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  res.json(await tx(c => M.saveSettings(c, ctxOf(req), req.body || {})));
+}));
+
 // ---------- Kunden ----------
 app.post('/api/customers', requireAuth, requireCompany, wrap(async (req, res) => {
   const r = await tx(c => ops.createCustomer(c, ctxOf(req), req.body, { serviceId: req.body.serviceId || null }));
@@ -334,6 +342,9 @@ app.post('/api/customers/:id/erase', requireAuth, requireCompany, requireOwner, 
 app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (req, res) => {
   const cu = await ops.getCustomer(db.pool, req.company.id, req.params.id);
   const docs = (await q(`SELECT no, type, customer_ref, service, qty, price, amount, vat, gross, status, date, due, paid_at,
+      (SELECT json_agg(json_build_object('betrag', p.amount, 'eingang', p.paid_at) ORDER BY p.paid_at) FROM payments p WHERE p.document_id=documents.id) AS zahlungen,
+      (SELECT json_agg(json_build_object('stufe', x.level, 'offen', x.open, 'gebuehr', x.fee, 'zinsen', x.interest, 'datum', x.created_at) ORDER BY x.level) FROM dunnings x WHERE x.document_id=documents.id) AS mahnungen,
+      dun_hold_note AS mahnstopp,
       (SELECT json_agg(json_build_object('leistung', l.service, 'menge', l.qty, 'einheit', l.unit, 'preis', l.price, 'betrag', l.amount) ORDER BY l.pos) FROM document_lines l WHERE l.document_id=documents.id) AS positionen
       FROM documents WHERE customer_id=$1 ORDER BY date`, [cu.id])).rows;
   const mails = (await q('SELECT subject, to_addr, status, created_at, sent_at FROM outbox WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
@@ -362,6 +373,35 @@ app.post('/api/documents/:id/action', requireAuth, requireCompany, wrap(async (r
   const msg = await tx(c => ops.docAction(c, ctxOf(req), req.params.id, action));
   flushOutbox().catch(() => {});
   res.json({ ok: true, message: msg });
+}));
+
+// Zahlungen und Mahnwesen
+app.post('/api/documents/:id/payment', requireAuth, requireCompany, wrap(async (req, res) => {
+  const { amount, date } = req.body || {};
+  if (!(Number(amount) > 0)) throw new UserError('Bitte einen Betrag größer als 0 eingeben.');
+  const message = await tx(async c => {
+    const d = await ops.getDoc(c, req.company.id, req.params.id, true);
+    return M.bookPayment(c, ctxOf(req), d, await ops.getCustomer(c, req.company.id, d.customer_id), { amount, date: ops.str(date, 20) });
+  });
+  flushOutbox().catch(() => {});
+  res.json({ ok: true, message });
+}));
+app.delete('/api/payments/:id', requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  res.json(await tx(c => M.removePayment(c, ctxOf(req), req.params.id)));
+}));
+app.get('/api/documents/:id/dunning', requireAuth, requireCompany, wrap(async (req, res) => {
+  res.json(await M.preview(db.pool, ctxOf(req), req.params.id));
+}));
+app.post('/api/documents/:id/dunning', requireAuth, requireCompany, wrap(async (req, res) => {
+  const r = await tx(async c => {
+    const d = await ops.getDoc(c, req.company.id, req.params.id, true);
+    return M.approve(c, ctxOf(req), d, await ops.getCustomer(c, req.company.id, d.customer_id), req.body && req.body.level);
+  });
+  flushOutbox().catch(() => {});
+  res.json(r);
+}));
+app.post('/api/documents/:id/hold', requireAuth, requireCompany, wrap(async (req, res) => {
+  res.json(await tx(c => M.setHold(c, ctxOf(req), req.params.id, req.body || {})));
 }));
 
 // Auftrag ohne Angebot, einzeln oder als Datei aus dem Warenwirtschaftsprogramm
@@ -394,12 +434,22 @@ app.get('/doc/:id', wrap(async (req, res) => {
   res.type('html').send(renderDocument(co, d, cu));
 }));
 
+app.get('/mahnung/:id', wrap(async (req, res) => {
+  const co = await pageCompany(req, res);
+  if (!co) return;
+  const x = (await q('SELECT * FROM dunnings WHERE id::text=$1 AND company_id=$2', [req.params.id, co.id])).rows[0];
+  if (!x) return res.status(404).send('Mahnung nicht gefunden.');
+  const d = await ops.getDoc(db.pool, co.id, x.document_id);
+  res.type('html').send(render.dunningPage(co, d, await ops.getCustomer(db.pool, co.id, d.customer_id), x));
+}));
+
 // ---------- Lager und Versand ----------
 app.get('/api/lager', requireAuth, requireCompany, wrap(async (req, res) => {
   res.json(await L.overview(db.pool, req.company));
 }));
 const lagerPost = (path, fn) => app.post(path, requireAuth, requireCompany, wrap(async (req, res) => {
   const r = await tx(c => fn(c, ctxOf(req), req.params.id, req.body || {}));
+  flushOutbox().catch(() => {}); // eine Zustellung kann die Rechnung auslösen
   res.json(r && r.message ? r : { ok: true, ...(r || {}) });
 }));
 lagerPost('/api/lager/articles', (c, ctx, _, b) => L.addArticle(c, ctx, b).then(a => ({ message: `Artikel ${a.sku} angelegt. Er steht jetzt auch in der Preisliste.`, id: a.id })));
