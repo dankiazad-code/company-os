@@ -72,6 +72,7 @@ function decisions() {
   S.documents.filter(b => S.billable.includes(b.id)).forEach(b => out.push({ kind: "bill", b }));
   // Zahlungserinnerungen gehen von selbst raus; nur ohne E-Mail-Adresse braucht es einen Brief
   S.documents.filter(b => b.dun_next > 1 || (b.dun_next === 1 && !cust(b.customer_id)?.email)).forEach(b => out.push({ kind: "dun", b }));
+  if (isOwner()) S.rentDue.forEach(r => out.push({ kind: "rent", r }));
   return out;
 }
 
@@ -143,6 +144,7 @@ const I = {
   admin: ic('<path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6"/>'),
   schicht: ic('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h3M13 17h3"/>'),
   schulung: ic('<path d="M2.5 9 12 4.5 21.5 9 12 13.5z"/><path d="M6.5 11v5c1.5 1.6 3.4 2.4 5.5 2.4s4-.8 5.5-2.4v-5M21.5 9v5.5"/>'),
+  regal: ic('<path d="M4 3v18M20 3v18M4 8h16M4 14h16M4 20h16"/><path d="M7 5h4v3H7zM13 11h4v3h-4z"/>'),
   lager: ic('<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/>'),
   ki: ic('<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9h8M8 12h5"/>'),
 };
@@ -152,6 +154,7 @@ function views() {
     { id: "kunden", t: "Kunden & Anfragen", sub: "Einmal erfasst, überall verfügbar", ic: I.kunden },
     { id: "belege", t: "Angebote & Rechnungen", sub: "Vom Angebot bis zum Geldeingang", ic: I.belege },
     { id: "lager", t: "Lager & Versand", sub: "Wareneingang, Bestand, Packen, Lieferschein, Übergabe", ic: I.lager },
+    { id: "regal", t: "Regalplätze vermieten", sub: "Belegung, Mietverträge und Monatsmiete", ic: I.regal },
     { id: "automatik", t: "Automatisierungen", sub: "Was ohne dich passiert, und der Postausgang", ic: I.auto },
     { id: "website", t: "Website-Formular", sub: "Anfragen von der Website landen direkt hier", ic: I.web },
     { id: "chatbot", t: "Website-Chatbot", sub: "Beantwortet Fragen von Besuchern und nimmt Anfragen auf", ic: I.chat },
@@ -166,7 +169,7 @@ function views() {
   if (isOwner()) v.push({ id: "portal", t: "Kundenportal", sub: "Kunden verfolgen ihre Lieferungen selbst", ic: I.kunden });
   if (isOwner()) v.push({ id: "einstellungen", t: "Firma & Preise", sub: "Firmendaten, Rechnungsangaben, Leistungen", ic: I.set });
   v.push({ id: "konto", t: "Mein Zugang", sub: "Passwort und Zwei-Faktor-Anmeldung", ic: I.konto });
-  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "ki", "schichten", "schulung", "konto"].includes(x.id));
+  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "ki", "regal", "schichten", "schulung", "konto"].includes(x.id));
   if (ME?.user.isAdmin) v.push({ id: "admin", t: "Administration", sub: "Firmen und Inhaber-Zugänge anlegen", ic: I.admin });
   return v;
 }
@@ -250,8 +253,9 @@ function vCockpit() {
     <div class="card"><h2>Braucht deine Entscheidung</h2><p class="hint">Alles andere erledigt das System</p>
       <div class="decide">${dec.length ? dec.slice(0, 4).map(x => x.kind === "reorder" ? reorderItem(x.r) : x.kind === "offer"
         ? `<div class="item"><div class="grow"><b>Angebot ${esc(x.b.no)} freigeben</b><span>${esc(custName(x.b.customer_id))} · ${esc(x.b.service)} · ${eur(x.b.gross)}</span></div><button class="btn small primary" data-act="release" data-id="${x.b.id}" type="button">Freigeben</button></div>`
+        : x.kind === "rent" ? `<div class="item"><div class="grow"><b>Regalmiete ${esc(x.r.months.join(", "))}</b><span>${esc(custName(x.r.customer_id))} · ${eur2(x.r.net)} netto</span></div><button class="btn small" data-rgbill="${x.r.id}" type="button">Prüfen</button></div>`
         : x.kind === "bill" ? `<div class="item"><div class="grow"><b>${esc(x.b.no)} berechnen</b><span>${esc(custName(x.b.customer_id))} · zugestellt, noch keine Rechnung</span></div><button class="btn small primary" data-act="finish" data-id="${x.b.id}" type="button">Rechnung erstellen</button></div>`
-        : `<div class="item"><div class="grow"><b>${DUN[x.b.dun_next]} für ${esc(x.b.no)}?</b><span>${esc(custName(x.b.customer_id))} · ${eur2(openOf(x.b))} offen · ${daysSince(x.b.due)} Tage überfällig</span></div><button class="btn small" data-dun="${x.b.id}" type="button">Prüfen</button></div>`).join("") + (dec.length > 4 ? `<span class="muted" style="font-size:12.5px">und ${dec.length - 4} weitere unter Angebote & Rechnungen${S.reorders.length > 4 ? " und Lager & Versand" : ""}</span>` : "")
+        : `<div class="item"><div class="grow"><b>${DUN[x.b.dun_next]} für ${esc(x.b.no)}?</b><span>${esc(custName(x.b.customer_id))} · ${eur2(openOf(x.b))} offen · ${daysSince(x.b.due)} Tage überfällig</span></div><button class="btn small" data-dun="${x.b.id}" type="button">Prüfen</button></div>`).join("") + (dec.length > 4 ? `<span class="muted" style="font-size:12.5px">und ${dec.length - 4} weitere unter ${[dec.slice(4).some(x => x.kind === "reorder") && "Lager & Versand", dec.slice(4).some(x => !["reorder", "rent"].includes(x.kind)) && "Angebote & Rechnungen", dec.slice(4).some(x => x.kind === "rent") && "Regalplätze vermieten"].filter(Boolean).join(" und ")}</span>` : "")
         : `<div class="empty">Nichts zu entscheiden.</div>`}</div></div>
   </div>
   ${stockCard()}
@@ -1448,11 +1452,11 @@ function render() {
   }
   view.dataset.key = key;
   const ae = document.activeElement, fid = ae && ae.id && view.contains(ae) ? ae.id : null, sel = fid && ("selectionStart" in ae) ? [ae.selectionStart, ae.selectionEnd] : null, sy = window.scrollY;
-  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, ki: vKi, automatik: vAuto, website: vWebsite, chatbot: vChatbot, datenschutz: vDS, team: vTeam, portal: vPortal, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
+  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, regal: () => banner() + REGAL.view(), ki: vKi, automatik: vAuto, website: vWebsite, chatbot: vChatbot, datenschutz: vDS, team: vTeam, portal: vPortal, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
   window.scrollTo(0, sy);
 }
-function route() { const h = location.hash.slice(1); cur = h || "cockpit"; CB = null; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (cur === "portal") PORTAL = null; if (cur === "ki" && KIV) { if (!KIV.res && !KIV.busy) KIV.st = null; const v = $("#view"); if (v) v.dataset.key = ""; } if (!isGuest() && (cur === "lager" || cur === "belege")) LG = null; render(); }
+function route() { const h = location.hash.slice(1); cur = h || "cockpit"; CB = null; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (cur === "portal") PORTAL = null; if (cur === "ki" && KIV) { if (!KIV.res && !KIV.busy) KIV.st = null; const v = $("#view"); if (v) v.dataset.key = ""; } if (!isGuest() && (cur === "lager" || cur === "belege")) LG = null; if (cur === "regal") REGAL.reset(); render(); }
 window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
 
 /* ---------- Rundgang für Demo-Besucher ---------- */
@@ -1535,6 +1539,7 @@ async function refresh(silent) {
   try {
     S = await api("GET", "/api/state");
     if (cur === "lager" || isGuest() || (cur === "belege" && LG)) await fetchLager();
+    if (cur === "regal") await REGAL.load(); else REGAL.reset();
     render();
   } catch (e) {
     if (e.data?.noCompany) { S = null; noCompany(); return; }
@@ -1767,11 +1772,11 @@ document.addEventListener("click", async e => {
 });
 async function switchCompany(id) {
   if (!id) return;
-  try { await api("POST", "/api/session/company", { companyId: id }); await refreshMe(); $("#root").innerHTML = ""; TEAM = null; ADMIN = null; PORTAL = null; LG = null; lgSel = null; RC = { q: "", data: null, err: "" }; await refresh(); location.hash = "#cockpit"; }
+  try { await api("POST", "/api/session/company", { companyId: id }); await refreshMe(); $("#root").innerHTML = ""; TEAM = null; ADMIN = null; PORTAL = null; LG = null; REGAL.reset(); lgSel = null; RC = { q: "", data: null, err: "" }; await refresh(); location.hash = "#cockpit"; }
   catch (err) { toast(err.message); }
 }
 document.addEventListener("keydown", e => {
-  const tr = e.target.closest && e.target.closest("[data-cust],[data-mail],[data-lgo]");
+  const tr = e.target.closest && e.target.closest("[data-cust],[data-mail],[data-lgo],tr[data-rgopen]");
   if (tr && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); tr.click(); }
   if (e.key === "Escape") closeModal();
   // Tab bleibt im offenen Dialog
@@ -1797,5 +1802,6 @@ window.addEventListener("message", e => { if (e.origin === location.origin && e.
 setInterval(() => { if (S && !modalOpen() && !busy && document.visibilityState === "visible" && !["einstellungen", "konto"].includes(cur)) refresh(true); }, 20000);
 document.addEventListener("visibilitychange", () => { if (S && document.visibilityState === "visible" && !modalOpen()) refresh(true); });
 
+const REGAL = window.CosRegal({ $, esc, eur2, api, modal, closeModal, toast, showErr, dialog: lgDialog, refresh, render, state: () => S, isOwner });
 start();
 })();

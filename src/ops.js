@@ -6,6 +6,7 @@ const push = require('./push');
 
 // erst beim Aufruf laden: mahnung.js baut selbst auf dieser Datei auf
 const mahnung = () => require('./mahnung');
+const regal = () => require('./regal');
 
 class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
 
@@ -137,6 +138,8 @@ async function updateCustomer(c, ctx, id, f) {
 // Art. 17 DSGVO: ohne Belege vollständig löschen, mit Belegen (Aufbewahrungspflicht) Kontaktdaten entfernen.
 async function eraseCustomer(c, ctx, id) {
   const cu = await getCustomer(c, ctx.company.id, id);
+  const lease = (await c.query(`SELECT r.no FROM rentals r JOIN rental_spaces s ON s.rental_id=r.id WHERE r.customer_id=$1 AND (s.end_date IS NULL OR s.end_date >= $2::date) LIMIT 1`, [id, regal().today()])).rows[0];
+  if (lease) throw new UserError(`${cu.name} mietet noch Regalplätze (${lease.no}). Bitte zuerst die Miete beenden.`, 409);
   await c.query('DELETE FROM portal_users WHERE customer_id=$1', [cu.id]); // Zugänge zum Kundenportal samt Sitzungen
   const n = (await c.query('SELECT count(*)::int AS n FROM documents WHERE customer_id=$1', [id])).rows[0].n;
   if (n === 0) {
@@ -154,6 +157,7 @@ async function eraseCustomer(c, ctx, id) {
   // Namen und Bemerkungen aus der Zustellung stehen auch in älteren Aktivitätstexten
   const dns = (await c.query('SELECT dn.id, dn.received_by, dn.deviation_note FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1', [id])).rows;
   await c.query(`UPDATE documents SET dun_hold_note='' WHERE customer_id=$1`, [id]);
+  await c.query(`UPDATE rentals SET goods='', note='' WHERE customer_id=$1`, [id]);
   const words = [cu.contact, cu.email, cu.phone, ...dns.map(x => x.received_by)].filter(w => w && w.length > 2 && w !== '(entfernt)');
   for (const w of new Set(words)) {
     await c.query(`UPDATE activity_log SET text=replace(text, $2, '(entfernt)') WHERE company_id=$1 AND strpos(text, $2) > 0 AND (strpos(text, $3) > 0 OR EXISTS (
@@ -211,10 +215,10 @@ async function createDoc(c, ctx, type, cu, x) {
   // Lieferhinweis aus der Kundennotiz übernehmen („Lieferhinweis: …“), sofern keiner mitkommt
   if (!x.ship_hint && cu.note) { const m = String(cu.note).match(/Lieferhinweis:\s*([^\n]+)/i); if (m) x = { ...x, ship_hint: m[1].trim() }; }
   const d = (await c.query(
-    `INSERT INTO documents(company_id, no, type, customer_id, service, unit, qty, price, amount, vat_rate, vat, gross, status, date, due, from_no, created_by, created_at, article_id, ship_hint, customer_ref, delivered_at, request_key)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$14,$18,$19,$20,$21,$22) RETURNING *`,
+    `INSERT INTO documents(company_id, no, type, customer_id, service, unit, qty, price, amount, vat_rate, vat, gross, status, date, due, from_no, created_by, created_at, article_id, ship_hint, customer_ref, delivered_at, request_key, period)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$14,$18,$19,$20,$21,$22,$23) RETURNING *`,
     [co.id, no, type, cu.id, h.service, h.unit, h.qty, h.price, h.amount, h.vat_rate, h.vat, h.gross,
-      x.status, at, due, x.from || null, ctx.user ? ctx.user.id : null, h.article_id, str(x.ship_hint, 300), str(x.customer_ref, 80), x.delivered_at || null, str(x.request_key, 80)])).rows[0];
+      x.status, at, due, x.from || null, ctx.user ? ctx.user.id : null, h.article_id, str(x.ship_hint, 300), str(x.customer_ref, 80), x.delivered_at || null, str(x.request_key, 80), str(x.period, 60)])).rows[0];
   d.lines = [];
   for (const [i, l] of lines.entries()) {
     d.lines.push((await c.query(
@@ -436,8 +440,8 @@ async function docAction(c, ctx, id, action) {
     // Stornobeleg mit eigener Nummer: dieselben Positionen mit umgekehrtem Vorzeichen
     const no = await nextNo(c, co.id, PREFIX.Storno);
     const st = (await c.query(
-      `INSERT INTO documents(company_id, no, type, customer_id, service, unit, qty, price, amount, vat_rate, vat, gross, status, from_no, created_by, ship_hint, customer_ref, delivered_at)
-       SELECT company_id, $2, 'Storno', customer_id, service, unit, -qty, price, -amount, vat_rate, -vat, -gross, 'erstellt', no, $3, ship_hint, customer_ref, delivered_at FROM documents WHERE id=$1 RETURNING *`,
+      `INSERT INTO documents(company_id, no, type, customer_id, service, unit, qty, price, amount, vat_rate, vat, gross, status, from_no, created_by, ship_hint, customer_ref, delivered_at, period)
+       SELECT company_id, $2, 'Storno', customer_id, service, unit, -qty, price, -amount, vat_rate, -vat, -gross, 'erstellt', no, $3, ship_hint, customer_ref, delivered_at, period FROM documents WHERE id=$1 RETURNING *`,
       [id, no, ctx.user ? ctx.user.id : null])).rows[0];
     await c.query(`INSERT INTO document_lines(company_id, document_id, pos, article_id, service, unit, qty, price, amount, vat_rate)
                    SELECT company_id, $2, pos, article_id, service, unit, -qty, price, -amount, vat_rate FROM document_lines WHERE document_id=$1`, [id, st.id]);
@@ -484,6 +488,7 @@ async function runTimedRules(c, ctx, now = new Date()) {
     }
   }
   if (await flowOn(c, co.id, 7)) n += await mahnung().runReminders(c, ctx, now);
+  if (await flowOn(c, co.id, 15)) n += await regal().noteDue(c, ctx, now);
   return n;
 }
 
@@ -498,5 +503,5 @@ async function setFlow(c, ctx, flowId, enabled) {
 
 module.exports = {
   UserError, DAY, r2, mul, vatOf, eur, fmtD, flowOn, log, audit, nextNo, str,
-  createCustomer, updateCustomer, eraseCustomer, getCustomer, getDoc, linesOf, taxes, head, rateFor, createDoc, createOffer, createOrder, invoiceGaps, invoiceDelivered, docAction, runTimedRules, setFlow,
+  createCustomer, updateCustomer, eraseCustomer, getCustomer, setStage, docMailBody, getDoc, linesOf, taxes, head, rateFor, createDoc, createOffer, createOrder, invoiceGaps, invoiceDelivered, docAction, runTimedRules, setFlow,
 };

@@ -13,6 +13,7 @@ const { renderDocument, renderPublicForm, renderChat, renderWarehouseDoc } = ren
 const L = require('./lager');
 const N = require('./nachbestellung');
 const M = require('./mahnung');
+const R = require('./regal');
 const { createMusterlauf } = require('./muster');
 const besuch = require('./besuch');
 const { importOrders } = require('./import');
@@ -318,8 +319,9 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
   await M.attach(db.pool, req.company, documents.rows, flowsOn[7]);
   // Zugestellt und geklärt, aber noch nicht berechnet. Schreibt ein anderes Programm die Rechnungen, entfällt der Hinweis
   const billable = !flowsOn[5] || req.company.demo_expires_at ? [] : (await q(`SELECT d.id FROM documents d JOIN delivery_notes dn ON dn.order_id=d.id WHERE d.company_id=$1 AND d.type='Auftrag' AND d.status='in Arbeit' AND dn.delivered_at IS NOT NULL AND dn.deviation<>'offen'`, [id])).rows.map(r => r.id);
+  const rentDue = flowsOn[15] ? await R.dueList(db.pool, id) : [];
   res.json({
-    company: req.company, role: req.role,
+    company: req.company, role: req.role, rentDue,
     services: services.rows, customers: customers.rows, documents: documents.rows,
     billable, log: log.rows, flowsOn, outbox: outbox.rows, stock, reorders,
     audit: ['owner', 'admin'].includes(req.role) ? auditR.rows : [],
@@ -411,12 +413,14 @@ app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (re
   const portalZugaenge = (await q('SELECT name, email, created_at AS angelegt, last_login_at AS zuletzt_angemeldet FROM portal_users WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
   const fotos = (await q(`SELECT p.id, p.kind AS art, p.note AS bemerkung, p.created_at AS aufgenommen FROM photos p LEFT JOIN delivery_notes dn ON dn.id=p.delivery_note_id LEFT JOIN documents d ON d.id=dn.order_id
       WHERE p.customer_id=$1 OR d.customer_id=$1 ORDER BY p.created_at`, [cu.id])).rows;
+  const miete = (await q(`SELECT r.no AS vertrag, l.code AS platz, s.price AS miete_netto_je_monat, s.start_date::text AS beginn, s.end_date::text AS letzter_tag, r.goods AS lagergut, r.note AS notiz
+      FROM rentals r JOIN rental_spaces s ON s.rental_id=r.id JOIN locations l ON l.id=s.location_id WHERE r.customer_id=$1 ORDER BY r.no, l.code`, [cu.id])).rows;
   await tx(c => ops.audit(c, ctxOf(req), `Datenauskunft zu ${cu.no} erstellt (Art. 15 DSGVO)`));
   const out = {
     erstellt: new Date().toISOString(), verantwortlicher: { name: req.company.name, anschrift: `${req.company.street}, ${req.company.zip} ${req.company.city}`.trim(), email: req.company.email },
     person: { kundennummer: cu.no, name: cu.name, ansprechpartner: cu.contact, email: cu.email, telefon: cu.phone, strasse: cu.street, plz: cu.zip, ort: cu.city,
       quelle: cu.source, einwilligung: cu.consent, einwilligung_am: cu.consent_at, notiz: cu.note, angelegt: cu.created_at },
-    belege: docs, lieferungen: lief, emails: mails, kundenportal: portalZugaenge, fotos,
+    belege: docs, lieferungen: lief, regalplaetze: miete, emails: mails, kundenportal: portalZugaenge, fotos,
     ki_verarbeitung: ki.length ? { dienst: 'Anthropic (Claude API), USA', inhalt: 'Text der Anfrage ohne erkannte Kontaktdaten, Stand der eigenen Belege', vorgaenge: ki } : 'keine',
     zwecke: 'Bearbeitung von Anfragen, Angeboten, Aufträgen und Rechnungen (Art. 6 Abs. 1 lit. b DSGVO); Aufbewahrung von Rechnungen 8 Jahre (§ 147 AO).',
   };
@@ -531,6 +535,21 @@ lagerPost('/api/lager/picks/:id/delivery-note', (c, ctx, id, b) => L.createDeliv
 lagerPost('/api/lager/delivery-notes/:id/handover', (c, ctx, id, b) => L.handOver(c, ctx, id, b));
 lagerPost('/api/lager/delivery-notes/:id/delivered', (c, ctx, id, b) => L.confirmDelivery(c, ctx, id, b));
 lagerPost('/api/lager/delivery-notes/:id/clear', (c, ctx, id, b) => L.clearDeviation(c, ctx, id, b));
+
+// ---------- Vermietete Regalplätze ----------
+app.get('/api/regal', requireAuth, requireCompany, wrap(async (req, res) => {
+  res.json(await R.overview(db.pool, req.company));
+}));
+const regalPost = (path, fn) => app.post(path, requireAuth, requireCompany, requireOwner, wrap(async (req, res) => {
+  const { message, id } = await tx(c => fn(c, ctxOf(req), req.params.id, req.body || {}));
+  flushOutbox().catch(() => {});
+  res.json({ ok: true, message, id });
+}));
+regalPost('/api/regal/locations', (c, ctx, _, b) => R.addLocations(c, ctx, b));
+regalPost('/api/regal/rentals', (c, ctx, _, b) => R.createRental(c, ctx, b));
+regalPost('/api/regal/rentals/:id/spaces', (c, ctx, id, b) => R.addSpaces(c, ctx, id, b));
+regalPost('/api/regal/rentals/:id/end', (c, ctx, id, b) => R.endSpaces(c, ctx, id, b));
+regalPost('/api/regal/rentals/:id/bill', (c, ctx, id) => R.bill(c, ctx, id));
 
 const sendCsv = (res, name, rows) => {
   res.set('Content-Type', 'text/csv; charset=utf-8');
