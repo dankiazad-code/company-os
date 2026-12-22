@@ -17,6 +17,7 @@ const { createMusterlauf } = require('./muster');
 const besuch = require('./besuch');
 const { importOrders } = require('./import');
 const portal = require('./portal');
+const mobil = require('./mobil');
 const { toCsv } = require('./csv');
 const Bot = require('./chatbot');
 const KI = require('./ki');
@@ -39,6 +40,7 @@ app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY)
 app.disable('x-powered-by');
 
 // ---------- Sicherheits-Header ----------
+const isApp = req => /^\/app(\/|$)/.test(req.path);
 app.use((req, res, next) => {
   const embeddable = /^\/[fc]\//.test(req.path); // Formular und Chatfenster dürfen in fremde Websites
   res.set({
@@ -46,10 +48,11 @@ app.use((req, res, next) => {
     'Referrer-Policy': 'same-origin',
     'X-Frame-Options': embeddable ? 'ALLOWALL' : 'DENY',
     'Cross-Origin-Opener-Policy': 'same-origin',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    // Nur die Handy-App unter /app darf Kamera (Barcodes, Fotos) und Mikrofon (Sprachbefehle) nutzen und den Barcode-Leser (WebAssembly) starten
+    'Permissions-Policy': `camera=(${isApp(req) ? 'self' : ''}), microphone=(${isApp(req) ? 'self' : ''}), geolocation=()`,
     'Content-Security-Policy': embeddable
       ? "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors *"
-      : "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      : `default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'${isApp(req) ? " 'wasm-unsafe-eval'" : ''}; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   });
   // Kundendaten nie im Browser-Zwischenspeicher lassen (gemeinsam genutzte Rechner)
   if (/^\/(api|doc|lager)\//.test(req.path)) res.set('Cache-Control', 'no-store');
@@ -58,6 +61,7 @@ app.use((req, res, next) => {
 });
 
 app.use('/api/orders/import', express.json({ limit: '2mb' })); // Auftragsdatei mit bis zu 2.000 Zeilen
+app.use('/api/app/do', mobil.jsonLimit); // Buchungen der Handy-App, auch mit Foto oder Unterschrift
 app.use(express.json({ limit: '200kb' }));
 
 // ---------- Hilfen ----------
@@ -404,12 +408,14 @@ app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (re
       FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1 ORDER BY dn.created_at`, [cu.id])).rows;
   const ki = (await q(`SELECT created_at AS zeitpunkt, model AS modell, status FROM ai_runs WHERE customer_id=$1 ORDER BY created_at`, [cu.id])).rows;
   const portalZugaenge = (await q('SELECT name, email, created_at AS angelegt, last_login_at AS zuletzt_angemeldet FROM portal_users WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
+  const fotos = (await q(`SELECT p.id, p.kind AS art, p.note AS bemerkung, p.created_at AS aufgenommen FROM photos p LEFT JOIN delivery_notes dn ON dn.id=p.delivery_note_id LEFT JOIN documents d ON d.id=dn.order_id
+      WHERE p.customer_id=$1 OR d.customer_id=$1 ORDER BY p.created_at`, [cu.id])).rows;
   await tx(c => ops.audit(c, ctxOf(req), `Datenauskunft zu ${cu.no} erstellt (Art. 15 DSGVO)`));
   const out = {
     erstellt: new Date().toISOString(), verantwortlicher: { name: req.company.name, anschrift: `${req.company.street}, ${req.company.zip} ${req.company.city}`.trim(), email: req.company.email },
     person: { kundennummer: cu.no, name: cu.name, ansprechpartner: cu.contact, email: cu.email, telefon: cu.phone, strasse: cu.street, plz: cu.zip, ort: cu.city,
       quelle: cu.source, einwilligung: cu.consent, einwilligung_am: cu.consent_at, notiz: cu.note, angelegt: cu.created_at },
-    belege: docs, lieferungen: lief, emails: mails, kundenportal: portalZugaenge,
+    belege: docs, lieferungen: lief, emails: mails, kundenportal: portalZugaenge, fotos,
     ki_verarbeitung: ki.length ? { dienst: 'Anthropic (Claude API), USA', inhalt: 'Text der Anfrage ohne erkannte Kontaktdaten, Stand der eigenen Belege', vorgaenge: ki } : 'keine',
     zwecke: 'Bearbeitung von Anfragen, Angeboten, Aufträgen und Rechnungen (Art. 6 Abs. 1 lit. b DSGVO); Aufbewahrung von Rechnungen 8 Jahre (§ 147 AO).',
   };
@@ -594,6 +600,8 @@ app.put('/api/admin/companies/:id/ki', requireAuth, requireAdmin, wrap(async (re
 // ---------- Schichtplan, Urlaub, Schulung ----------
 app.use('/api/team/trainings', requireAuth, requireCompany, schulung.router);
 app.use('/api/team', requireAuth, requireCompany, team.router);
+// ---------- Handy-App ----------
+mobil.mount(app, { db, wrap, requireAuth, requireCompany, requireOwner, ctxOf, pageCompany });
 
 // ---------- Postausgang ----------
 app.post('/api/outbox/:id/manual', requireAuth, requireCompany, wrap(async (req, res) => {
@@ -937,7 +945,7 @@ app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.htm
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   if (err instanceof UserError) return res.status(err.status).json({ error: err.message });
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Ungültige Anfrage.' });
-  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Die Datei ist zu groß (höchstens 2 MB). Bitte in mehrere Dateien teilen.' });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Die Datei ist zu groß. Aufträge dürfen höchstens 2 MB haben, Fotos höchstens 3 MB.' });
   if (['22021', '22003', '22008', '22007'].includes(err.code)) return res.status(400).json({ error: 'Eine Eingabe enthält unzulässige Zeichen, ein unmögliches Datum oder eine zu große Zahl.' });
   if (err.code === '22P02') return res.status(404).json({ error: 'Nicht gefunden.' });
   console.error('[Fehler]', req.method, req.path, err);
