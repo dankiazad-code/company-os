@@ -4,7 +4,7 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 
 ## Was es kann
 
-- **Anmeldung** mit eigener E-Mail und eigenem Passwort. Beim ersten Login muss das Startpasswort ersetzt werden. Zwei-Faktor-Anmeldung mit Authenticator-App ist möglich. Nach 5 falschen Versuchen ist der Zugang 15 Minuten gesperrt.
+- **Anmeldung** mit eigener E-Mail und eigenem Passwort. Beim ersten Login muss das Startpasswort ersetzt werden. Zwei-Faktor-Anmeldung mit Authenticator-App ist möglich. Nach 5 falschen Versuchen ist 15 Minuten Pause.
 - **Rollen:**
   - Der Administrator legt Firmen und Inhaber-Zugänge an.
   - Der Inhaber verwaltet Team, Firmendaten, Preise und Automatisierungen.
@@ -33,11 +33,18 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Aufträge einlesen (`POST /api/orders/import`): CSV in UTF-8 mit `bestellnummer; kunde; artikel; menge; preis` (Preis optional), höchstens 2.000 Zeilen, mit Probelauf. `kunde` ist die Kundennummer oder der genaue Name, `artikel` die Artikelnummer. Dieselbe Bestellnummer eines Kunden wird nie doppelt angelegt.
   - Geprüfte Liefermengen ausgeben (`GET /api/lager/delivery-notes.csv`): nur zugestellte Lieferungen ohne offene Abweichung.
 - **Musterlauf für Vorführungen** (Administration → „Musterlauf Oliven anlegen“): legt die Musterfirma „Musterhandel West · Demo“, den Kundenauftrag über 4 Kartons und einen Gast-Zugang (Rolle Mitarbeiter) in einem Schritt an. Auf Wunsch kommt ein zweiter Auftrag mit drei Artikeln dazu, bei dem zwei Chargen verteilt werden. Erneutes Anlegen ersetzt die alte Musterfirma.
+- **Demo-Link für Interessenten** (Administration → „Demo-Link einschalten“, anfangs ausgeschaltet): Wer den geheimen Link öffnet, klickt ohne Passwort durch eine eigene Musterfirma. Ein Rundgang führt in 10 Schritten von der Bestellung über 40 Kartons bis zum Rückruf. Besucher sehen weder einander noch echte Firmen; Zugänge, Einstellungen und E-Mail-Versand sind gesperrt. Der Link gilt 30 Tage, ein Besuch wird nach 7 Tagen gelöscht. „Ausschalten“ beendet alle Demos sofort und löscht ihre Daten.
 - **Postausgang**: Jede E-Mail an Kunden wird gespeichert. Mit eingerichtetem Mailserver gehen sie automatisch raus. Ohne Mailserver bleiben sie sichtbar und lassen sich im Mailprogramm öffnen.
 - **Website-Formular**:
   - Öffentlicher Link `/f/<schlüssel>` und Einbettungscode für die eigene Website.
   - Anfragen landen direkt als Kunde im System.
   - Spamschutz: Begrenzung pro Absender und ein unsichtbares Fangfeld.
+- **Website-Chatbot** (unter „Website-Chatbot“, nach dem Update ausgeschaltet):
+  - Einbau in jede Website mit einer Zeile (`/chat.js`), dazu ein direkter Link `/c/<schlüssel>`.
+  - Antwortet nur mit den Antworten, die die Firma dort einträgt, und mit Leistungen und Kontaktdaten aus den Firmendaten. Preise nennt er von sich aus nicht. Weiß er etwas nicht, sagt er das und bietet das Kontaktformular an.
+  - Anfragen aus dem Chat landen mit Einwilligung und den gestellten Fragen unter „Kunden & Anfragen“.
+  - Gespräche werden nicht gespeichert. Nur unbeantwortete Fragen bleiben 30 Tage stehen; E-Mail-Adressen und Telefonnummern werden dabei entfernt.
+  - Freie Antworten mit KI sind zuschaltbar. Voraussetzung sind `ANTHROPIC_API_KEY` in der `.env` und bei echten Firmen die Freigabe durch den Administrator. Der Chatbot verbraucht höchstens die Hälfte des Monatslimits, danach und bei Störungen antwortet er nach festen Regeln.
 - **Datenschutz**:
   - Auskunft nach Art. 15 als Datei.
   - Löschung nach Art. 17: vollständig, oder nur Kontaktdaten, wenn Rechnungen aufbewahrt werden müssen.
@@ -101,24 +108,37 @@ Die SMTP-Angaben eines Anbieters in die `.env` eintragen, z. B. Brevo, Mailjet o
 ## Datensicherung
 
 - Der Dienst `backup` sichert die Datenbank jede Nacht um 2 Uhr nach `./backups/` und behält 30 Tage.
-- Für eine Kopie außer Haus sollte `./backups/` zusätzlich gesichert werden, z. B. mit restic auf eine Hetzner Storage Box.
+- Zusätzlich lässt sich eine **verschlüsselte Kopie außerhalb des Servers** einschalten (restic auf eine Hetzner Storage Box). Aufbewahrt werden 14 Tage, 8 Wochen und 6 Monate.
+- Einmal je Woche spielt der Dienst die letzte Kopie zur Probe in eine Wegwerf-Datenbank zurück und prüft sie.
+- Unter „Administration“ steht, wann die letzte Sicherung und die letzte Probe gelungen sind.
+
+**Kopie außerhalb des Servers einrichten** (einmalig, die Storage Box BX11 mit 1 TB kostete im Dezember 2026 3,20 € netto im Monat):
+
+1. In der Hetzner Console eine Storage Box bestellen und dort „SSH-Support“ einschalten. Automatische Snapshots ebenfalls einschalten: Sie schützen die Kopien, falls jemand den Server übernimmt und dort löscht.
+2. Auf dem Server `bash deploy/sicherung-einrichten.sh u123456` ausführen (Benutzername der Storage Box) und deren Passwort eingeben.
+3. Den angezeigten Wiederherstellungsschlüssel im Passwort-Manager speichern. Ohne ihn kann niemand die Kopie öffnen.
 
 **Wiederherstellen:**
 
 ```bash
-docker compose stop app
-docker compose exec -T db pg_restore -U cos -d cos --clean --if-exists < backups/cos-JJJJ-MM-TT-HHMM.dump
-docker compose start app
+bash deploy/wiederherstellen.sh                              # Sicherungen anzeigen
+bash deploy/wiederherstellen.sh cos-2026-12-22-020000.dump   # Datei aus ./backups
+bash deploy/wiederherstellen.sh extern                       # neueste Kopie von außerhalb
+bash deploy/wiederherstellen.sh extern:1a2b3c4d              # bestimmte Kopie von außerhalb
 ```
+
+Der bisherige Stand bleibt als Datenbank `cos_alt_…` erhalten. Ist alles in Ordnung, diese alte Kopie löschen: `docker compose exec db dropdb -U cos cos_alt_…`. Nach einer Wiederherstellung müssen Löschungen nach Art. 17 DSGVO, die nach dem Zeitpunkt der Sicherung erfolgt sind, erneut ausgeführt werden.
+
+**Der Server ist ganz weg:** neuen Server wie oben einrichten, `deploy/sicherung-einrichten.sh` mit derselben Storage Box ausführen und den gespeicherten Schlüssel eingeben. Das Skript zeigt dann alle Kopien. Die letzte vor dem Ausfall mit `deploy/wiederherstellen.sh extern:<ID>` zurückspielen, nicht einfach die neueste, denn der neue Server sichert sich auch schon.
 
 ## Aktualisieren
 
 ```bash
-git pull            # oder neue Version entpacken
-docker compose up -d --build
+cd /opt/company-os && git fetch
+git show <commit>:scripts/update.sh > /root/update.sh && bash /root/update.sh <commit>
 ```
 
-Sicherer geht es mit `bash scripts/update.sh <commit>`: Das Skript sichert zuerst die Datenbank, prüft die neue Version und stellt bei einem Fehler Code und Daten wieder her. Danach steht der Server fest auf diesem Commit; für ein späteres `git pull` vorher `git checkout main`.
+Das Skript sichert zuerst die Datenbank, prüft die neue Version und stellt bei einem Fehler Code und Daten wieder her. Danach steht der Server fest auf diesem Commit; für ein späteres `git pull` vorher `git checkout main`. Es immer aus der neuen Version nehmen, wie oben, denn die kann neue Dienste mitbringen.
 
 Datenbank-Änderungen laufen beim Start automatisch (`db/*.sql`, jede Datei genau einmal).
 
@@ -132,9 +152,13 @@ docker compose exec app node src/cli.js reset-password name@firma.de         # S
 ## Sicherheit
 
 - Passwörter werden mit scrypt gehasht. Sitzungen liegen nur als Hash in der Datenbank. Das Cookie ist `HttpOnly`, `Secure` und `SameSite=Strict`.
+- Passwort raten: Nach 5 falschen Versuchen ist der Absender für diesen Zugang 15 Minuten gesperrt, andere kommen weiter hinein. Nach 50 Versuchen von verschiedenen Absendern ist der Zugang selbst 15 Minuten gesperrt. Falsche Zwei-Faktor-Codes sind ebenso begrenzt, und jeder Code gilt nur einmal.
+- Die Anmeldung verrät nicht, ob es eine E-Mail-Adresse gibt.
 - Ändernde Anfragen brauchen einen eigenen Header (Schutz gegen CSRF). Content-Security-Policy, HSTS und X-Frame-Options sind gesetzt.
-- Jede Abfrage ist auf die Firma der Sitzung beschränkt. Das prüft der Test `test/flow.test.js`.
-- Die Datenbank ist nur im internen Docker-Netz erreichbar.
+- Jede Abfrage ist auf die Firma der Sitzung beschränkt. Das prüfen die Tests `test/flow.test.js` und `test/sicherheit.test.js`.
+- Öffnet der Administrator eine fremde Firma, steht das in deren Änderungsprotokoll.
+- Die Datenbank ist nur im internen Docker-Netz erreichbar, das keinen Weg ins Internet hat. Die Container laufen ohne besondere Rechte.
+- `bash deploy/server-absichern.sh` richtet den Server ein: Sperre bei falschen SSH-Passwörtern, automatische Sicherheitsupdates, Firewall, Dateirechte. Mit `--nur-schluessel` ist SSH danach nur noch mit hinterlegtem Schlüssel möglich. Das greift erst, wenn sich root in den letzten 7 Tagen einmal mit Schlüssel angemeldet hat.
 
 ## Entwicklung
 
@@ -152,6 +176,8 @@ Aufbau:
 | `src/ops.js` | Fachlogik und Automatisierungen |
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
+| `src/chatbot.js` | Website-Chatbot |
+| `src/ki-zugang.js` | Zugang zum KI-Dienst, Freigabe und Limit |
 | `src/auth.js` | Passwörter und TOTP |
 | `src/demo.js` | Beispielfirma |
 | `src/render.js` | Belege und Formular |

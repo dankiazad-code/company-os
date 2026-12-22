@@ -1,6 +1,8 @@
 #!/bin/bash
 # Aktualisiert Company OS auf dem Server auf einen bestimmten Stand:
 #   bash update.sh <commit>
+# Immer das Skript aus der neuen Version nehmen, denn die kann neue Dienste mitbringen:
+#   cd /opt/company-os && git fetch && git show <commit>:scripts/update.sh > /root/update.sh && bash /root/update.sh <commit>
 # Ablauf: Datenbank sichern und Sicherung prüfen, neue Version bauen, starten, Erreichbarkeit prüfen.
 # Startet die neue Version nicht, kommen alter Code und gesicherte Datenbank automatisch zurück.
 set -euo pipefail
@@ -11,7 +13,7 @@ SICHERUNG="backups/vor-update-$(date +%Y-%m-%d-%H%M%S).dump"
 
 gesund() {
   for _ in $(seq 1 40); do
-    docker compose exec -T app wget -qO- http://127.0.0.1:3000/healthz >/dev/null 2>&1 && return 0
+    docker compose exec -T caddy wget -qO- http://app:3000/healthz >/dev/null 2>&1 && return 0
     sleep 3
   done
   return 1
@@ -24,7 +26,7 @@ zurueck() {
   docker compose exec -T db psql -q -U cos -d postgres -c 'DROP DATABASE cos WITH (FORCE)' -c 'CREATE DATABASE cos OWNER cos'
   docker compose exec -T db pg_restore -U cos -d cos --exit-on-error < "$SICHERUNG"
   git checkout -q --detach "$ALT"
-  docker compose up -d --build app
+  docker compose up -d --build --remove-orphans
   if gesund; then echo "Der alte Stand läuft wieder. Es ist nichts verloren gegangen."; else echo "ACHTUNG: Auch der alte Stand antwortet nicht. Sicherung: $PWD/$SICHERUNG"; fi
   exit 1
 }
@@ -36,17 +38,17 @@ echo "1/4 Datenbank sichern"
 mkdir -p backups
 docker compose exec -T db pg_dump -Fc -U cos cos > "$SICHERUNG"
 chmod 600 "$SICHERUNG"
-docker compose exec -T db pg_restore -l < "$SICHERUNG" | grep -q 'TABLE DATA' || { echo "ABBRUCH: Die Sicherung ist nicht lesbar. Es wurde nichts verändert."; exit 1; }
+docker compose exec -T db pg_restore -l < "$SICHERUNG" | grep -c 'TABLE DATA' >/dev/null || { echo "ABBRUCH: Die Sicherung ist nicht lesbar. Es wurde nichts verändert."; exit 1; }
 echo "    gesichert: $PWD/$SICHERUNG ($(du -h "$SICHERUNG" | cut -f1))"
 
 echo "2/4 Neue Version bauen (die alte läuft weiter)"
 git checkout -q --detach "$ZIEL"
-if ! docker compose build -q app; then git checkout -q --detach "$ALT"; echo "ABBRUCH: Der Bau ist fehlgeschlagen. Die alte Version läuft unverändert weiter."; exit 1; fi
+if ! docker compose build -q; then git checkout -q --detach "$ALT"; echo "ABBRUCH: Der Bau ist fehlgeschlagen. Die alte Version läuft unverändert weiter."; exit 1; fi
 
 echo "3/4 Neue Version starten"
 trap zurueck ERR
 docker compose stop app
-docker compose up -d app
+docker compose up -d --remove-orphans
 
 echo "4/4 Prüfen, ob sie antwortet"
 gesund || zurueck

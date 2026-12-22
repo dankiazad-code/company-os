@@ -75,18 +75,31 @@ function hotp(secret, counter) {
   return String(code % 1e6).padStart(6, '0');
 }
 function totp(secret, t = Date.now()) { return hotp(secret, Math.floor(t / 30000)); }
-function verifyTotp(secret, code, t = Date.now()) {
+// Liefert den Zeitschritt des passenden Codes oder null. Der Server merkt sich den Schritt, damit ein Code nur einmal gilt.
+function matchTotp(secret, code, t = Date.now()) {
   code = String(code || '').replace(/\s/g, '');
-  if (!/^\d{6}$/.test(code) || !secret) return false;
+  if (!/^\d{6}$/.test(code) || !secret) return null;
   const c = Math.floor(t / 30000);
-  let ok = false;
+  let step = null;
   for (const d of [-1, 0, 1]) {
-    if (crypto.timingSafeEqual(Buffer.from(hotp(secret, c + d)), Buffer.from(code))) ok = true;
+    if (crypto.timingSafeEqual(Buffer.from(hotp(secret, c + d)), Buffer.from(code))) step = c + d;
   }
-  return ok;
+  return step;
 }
+const verifyTotp = (secret, code, t) => matchTotp(secret, code, t) !== null;
 function otpauthUrl(secret, account, issuer = 'Company OS') {
   return `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(account)}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+}
+
+// Absender für die Begrenzung. Bei IPv6 zählt das /64-Netz, sonst hätte ein einzelner Anschluss beliebig viele Adressen.
+function ipKey(ip) {
+  const s = String(ip || '').replace(/^::ffff:(?=\d+\.)/i, '').replace(/%.*$/, '').toLowerCase();
+  if (!s.includes(':')) return s;
+  const [a, b] = s.split('::');
+  const left = a ? a.split(':') : [];
+  const right = b ? b.split(':') : [];
+  const all = b === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return all.slice(0, 4).map(x => x.replace(/^0+(?=.)/, '')).join(':') + '::/64';
 }
 
 // ---------- einfacher Rate-Limiter im Speicher ----------
@@ -97,16 +110,18 @@ function rateLimiter(max, windowMs) {
     for (const [k, v] of hits) if (v.reset < now) hits.delete(k);
   }, windowMs);
   timer.unref();
-  return key => {
+  const hit = key => {
     const now = Date.now();
     let e = hits.get(key);
     if (!e || e.reset < now) { e = { n: 0, reset: now + windowMs }; hits.set(key, e); }
     e.n++;
     return e.n <= max;
   };
+  hit.reset = key => hits.delete(key);
+  return hit;
 }
 
 module.exports = {
   hashPassword, verifyPassword, passwordProblem, tempPassword, newToken, sha256,
-  totpSecret, totp, verifyTotp, otpauthUrl, rateLimiter, base32Encode, base32Decode,
+  totpSecret, totp, verifyTotp, matchTotp, otpauthUrl, rateLimiter, ipKey, base32Encode, base32Decode,
 };

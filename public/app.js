@@ -44,6 +44,7 @@ let filt = { q: "", stage: "Alle", doc: "Alle" };
 let busy = false;
 
 const isOwner = () => S && (S.role === "owner" || S.role === "admin");
+const isGuest = () => !!ME?.user.isGuest; // Besucher der Demo
 const cust = id => S.customers.find(c => c.id === id);
 const custName = id => cust(id)?.name || "Gelöschter Kunde";
 const flowOn = id => S.flowsOn[id] !== false;
@@ -78,6 +79,7 @@ const I = {
   belege: ic('<path d="M6 2.5h9l4 4V21a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 21z"/><path d="M15 2.5V7h4M9 12h7M9 16h7"/>'),
   auto: ic('<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'),
   web: ic('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.6 5.7 3.6 9s-1.1 6.3-3.6 9c-2.5-2.7-3.6-5.7-3.6-9S9.5 5.7 12 3z"/>'),
+  chat: ic('<path d="M4 4.5h16a1 1 0 0 1 1 1V16a1 1 0 0 1-1 1h-8l-5 4v-4H4a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1z"/><path d="M8 9h8M8 12.5h5"/>'),
   dsgvo: ic('<path d="M12 2.5 4 5.5v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10v-6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/>'),
   team: ic('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-3.6 3.8-5.5 7-5.5s6 1.9 7 5.5"/>'),
   set: ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
@@ -93,12 +95,14 @@ function views() {
     { id: "lager", t: "Lager & Versand", sub: "Wareneingang, Bestand, Packen, Lieferschein, Übergabe", ic: I.lager },
     { id: "automatik", t: "Automatisierungen", sub: "Was ohne dich passiert, und der Postausgang", ic: I.auto },
     { id: "website", t: "Website-Formular", sub: "Anfragen von der Website landen direkt hier", ic: I.web },
+    { id: "chatbot", t: "Website-Chatbot", sub: "Beantwortet Fragen von Besuchern und nimmt Anfragen auf", ic: I.chat },
     { id: "datenschutz", t: "Datenschutz", sub: "Auskunft, Löschung, Protokoll", ic: I.dsgvo },
     { sep: true },
     { id: "team", t: "Team & Zugänge", sub: "Wer sich anmelden darf", ic: I.team },
   ];
   if (isOwner()) v.push({ id: "einstellungen", t: "Firma & Preise", sub: "Firmendaten, Rechnungsangaben, Leistungen", ic: I.set });
   v.push({ id: "konto", t: "Mein Zugang", sub: "Passwort und Zwei-Faktor-Anmeldung", ic: I.konto });
+  if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "konto"].includes(x.id));
   if (ME?.user.isAdmin) v.push({ id: "admin", t: "Administration", sub: "Firmen und Inhaber-Zugänge anlegen", ic: I.admin });
   return v;
 }
@@ -127,11 +131,13 @@ function docAction(b) {
 /* ---------- Cockpit ---------- */
 function banner() {
   const out = [];
-  if (S.company.is_demo) out.push(`<div class="banner"><b>Beispielfirma:</b> Alle Daten sind erfunden. E-Mails werden hier nie verschickt.</div>`);
+  if (isGuest()) out.push(`<div class="banner"><b>Demo:</b> Alle Daten sind erfunden. Bitte tragen Sie nichts Echtes ein. Es werden keine E-Mails verschickt, nach 7 Tagen wird alles gelöscht.</div>`);
+  else if (S.company.is_demo) out.push(`<div class="banner"><b>Beispielfirma:</b> Alle Daten sind erfunden. E-Mails werden hier nie verschickt.</div>`);
   if (!S.company.setup_done && isOwner()) out.push(`<div class="banner"><b>Noch nicht eingerichtet.</b> Firmendaten, Branche und Preise dauern etwa fünf Minuten. <button class="btn small primary" type="button" data-wizard>Einrichtung starten</button></div>`);
   return out.join("");
 }
 function guide() {
+  if (isGuest()) return "";
   const d = S.documents;
   const has = {
     firma: S.company.setup_done, svc: S.services.length > 0, kunde: S.customers.length > 0,
@@ -274,7 +280,7 @@ function showMail(o) {
 /* ---------- Website ---------- */
 function vWebsite() {
   const url = `${location.origin}/f/${S.company.public_key}`;
-  const embed = `<iframe src="${url}" style="width:100%;min-height:720px;border:0" title="Anfrage an ${S.company.name}"></iframe>`;
+  const embed = `<iframe src="${url}" style="width:100%;min-height:720px;border:0" title="Anfrage an ${esc(S.company.name)}"></iframe>`;
   return `${banner()}<div class="grid c21">
   <div class="browser"><div class="chrome"><i></i><i></i><i></i><span class="url">${esc(url)}</span></div>
     <iframe class="frame" src="/f/${esc(S.company.public_key)}" title="Anfrageformular"></iframe></div>
@@ -285,6 +291,61 @@ function vWebsite() {
     <h2 style="margin-top:18px">In die eigene Website einbauen</h2><p class="hint">Diesen Code an der gewünschten Stelle einfügen</p>
     <div class="copyline"><input readonly value="${esc(embed)}" id="wEmbed" aria-label="Einbettungscode"><button class="btn small" type="button" data-copy="wEmbed">Kopieren</button></div>
     <p class="note">Schutz vor Spam: Pro Absender höchstens 5 Anfragen in 10 Minuten, dazu ein unsichtbares Fangfeld für Bots.</p></div></div>`;
+}
+
+/* ---------- Website-Chatbot ---------- */
+let CB = null, cbTopics = [];
+const cbRow = (a = {}) => `<div class="cbrow"><label class="fld">Frage<input data-c="question" maxlength="200" value="${esc(a.question || "")}"></label>
+  <label class="fld">Antwort<textarea data-c="answer" rows="3" maxlength="1200" placeholder="Ohne Antwort erscheint die Frage nicht im Chat">${esc(a.answer || "")}</textarea></label>
+  <label class="fld">Andere Wörter dafür<input data-c="keywords" maxlength="400" value="${esc(a.keywords || "")}" placeholder="durch Komma getrennt"></label><button class="btn small" type="button" data-cbdel>Entfernen</button></div>`;
+async function loadChatbot() {
+  const co = S.company.id;
+  try { const d = await api("GET", "/api/chatbot"); if (cur !== "chatbot" || S.company.id !== co) return; CB = d; CB.co = co; $("#view").dataset.key = ""; render(); } catch (e) { toast(e.message); }
+}
+function vChatbot() {
+  if (!CB || CB.co !== S.company.id) { CB = null; loadChatbot(); return `<div class="card"><p class="hint">Wird geladen …</p></div>`; }
+  const key = S.company.public_key, st = CB.settings, ro = isOwner() ? "" : "disabled";
+  const code = `<script src="${location.origin}/chat.js" data-key="${key}" async></` + `script>`, link = `${location.origin}/c/${key}`;
+  const sw = (id, on, t, sub, off) => `<div class="flow cbsw"><div><b>${t}</b><span>${sub}</span></div><label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""} ${ro || (off ? "disabled" : "")} aria-label="${t}"><i></i></label></div>`;
+  return `${banner()}<div class="grid c21"><div>
+  <div class="card" id="cbForm"><h2>Einstellungen</h2>
+    ${sw("cb-on", st.enabled, "Chat auf der Website zeigen", "Ausgeschaltet sieht ihn nur ihr hier in der Vorschau")}
+    ${sw("cb-ai", st.ai_enabled, "Freie Antworten mit KI", CB.aiBlocked ? esc(CB.aiBlocked) : "Versteht auch frei formulierte Fragen und andere Sprachen, antwortet nur aus den Angaben unten. Fragen gehen dafür an Anthropic.", CB.aiBlocked && !st.ai_enabled)}
+    <label class="fld">Begrüßung<input id="cb-greet" maxlength="300" value="${esc(st.greeting)}" placeholder="${esc(CB.defaultGreeting)}" ${ro}></label>
+    <label class="fld">Link zu eurer Datenschutzerklärung<input id="cb-priv" maxlength="500" value="${esc(st.privacy_url)}" placeholder="https://" ${ro}></label>
+    <h2 style="margin-top:18px">Antworten</h2><p class="hint">Der Chat sagt nur, was hier steht. Angebot, Preisfragen und Kontakt beantwortet er schon aus euren Firmendaten.</p>
+    <div id="cb-rows">${CB.answers.map(cbRow).join("")}</div>
+    ${isOwner() ? `<p class="err" id="cb-err" role="alert"></p><div class="cbbtns"><button class="btn" type="button" id="cb-add">Frage hinzufügen</button><button class="btn" type="button" id="cb-sug">Typische Fragen einfügen</button><button class="btn primary" type="button" id="cb-save">Speichern</button></div>` : ""}</div>
+  <div class="card" style="margin-top:16px"><h2>Fragen ohne Antwort</h2><p class="hint">Das wollten Besucher wissen, und der Chat wusste es nicht. Nach 30 Tagen gelöscht.</p>
+    ${CB.open.length ? CB.open.map(o => `<div class="cbopen"><span>${esc(o.text)}</span><small>${fmtD(o.created_at)}</small>${isOwner() ? `<button class="btn small" type="button" data-cbtake="${o.id}">Beantworten</button><button class="btn small" type="button" data-cbdrop="${o.id}">Löschen</button>` : ""}</div>`).join("") : `<p class="hint">Noch keine.</p>`}</div></div>
+  <div><div class="browser"><div class="chrome"><i></i><i></i><i></i><span class="url">Vorschau</span></div><iframe class="frame" style="height:560px" src="/c/${esc(key)}" title="Vorschau des Chats"></iframe></div>
+  <div class="card" style="margin-top:16px"><h2>In die Website einbauen</h2><p class="hint">Diese Zeile einmal auf der Website vor &lt;/body&gt; einfügen. Unten rechts erscheint dann der Chat.</p>
+    <div class="copyline"><input readonly value="${esc(code)}" id="cbCode" aria-label="Einbettungscode"><button class="btn small" type="button" data-copy="cbCode">Kopieren</button></div>
+    <h2 style="margin-top:18px">Direkter Link</h2><p class="hint">Für WhatsApp, E-Mail oder QR-Code, auch ohne Website</p>
+    <div class="copyline"><input readonly value="${esc(link)}" id="cbLink" aria-label="Link zum Chat"><button class="btn small" type="button" data-copy="cbLink">Kopieren</button></div>
+    <p class="note">Im Formular unter „Website-Formular“ erscheint der Chat von selbst, sobald er eingeschaltet ist.</p></div></div></div>`;
+}
+const cbRead = () => [...document.querySelectorAll("#cb-rows .cbrow")].map(r => Object.fromEntries([...r.querySelectorAll("[data-c]")].map(i => [i.dataset.c, i.value])));
+async function cbClick(t) {
+  const rows = $("#cb-rows");
+  if (t.id === "cb-add") { rows.insertAdjacentHTML("beforeend", cbRow()); rows.lastElementChild.querySelector("input").focus(); return; }
+  if (t.id === "cb-sug") {
+    const have = new Set(cbRead().map(x => x.question)), add = CB.suggestions.filter(x => !have.has(x.question));
+    rows.insertAdjacentHTML("beforeend", add.map(cbRow).join(""));
+    toast(!add.length ? "Alle typischen Fragen sind schon da." : S.company.is_demo ? "Eingefügt, mit erfundenen Beispielantworten. Jetzt speichern." : "Eingefügt. Bitte die Antworten ausfüllen und speichern."); return;
+  }
+  if (t.closest("[data-cbdel]")) { t.closest(".cbrow").remove(); return; }
+  const take = t.closest("[data-cbtake]"), drop = t.closest("[data-cbdrop]");
+  if (take) { const o = CB.open.find(x => x.id === take.dataset.cbtake); cbTopics.push(o.id); rows.insertAdjacentHTML("beforeend", cbRow({ question: o.text })); take.closest(".cbopen").remove(); rows.lastElementChild.querySelector("textarea").focus(); return; }
+  if (drop) { try { await api("DELETE", `/api/chatbot/open/${drop.dataset.cbdrop}`); drop.closest(".cbopen").remove(); } catch (e) { toast(e.message); } return; }
+  if (t.id === "cb-save") {
+    t.disabled = true;
+    try {
+      await api("PUT", "/api/chatbot", { enabled: $("#cb-on").checked, ai_enabled: $("#cb-ai").checked, greeting: $("#cb-greet").value, privacy_url: $("#cb-priv").value, answers: cbRead() });
+      for (const id of cbTopics.splice(0)) await api("DELETE", `/api/chatbot/open/${id}`);
+      toast("Gespeichert."); await loadChatbot();
+    } catch (e) { $("#cb-err").textContent = e.message; t.disabled = false; }
+  }
 }
 
 /* ---------- Datenschutz ---------- */
@@ -399,18 +460,38 @@ function vKonto() {
 }
 
 /* ---------- Administration ---------- */
-let ADMIN = null;
-async function loadAdmin() { ADMIN = (await api("GET", "/api/admin/companies")).companies; render(); }
+let ADMIN = null, BACKUP = {};
+let DLINK = null; // Demo-Link für Interessenten
+async function loadAdmin() {
+  const [a, d, b] = await Promise.all([api("GET", "/api/admin/companies"), api("GET", "/api/admin/demo-link"), api("GET", "/api/admin/backup")]);
+  ADMIN = a.companies; DLINK = d.link; BACKUP = b.backup; render();
+}
+function demoLinkCard() {
+  const l = DLINK;
+  return `<div class="card"><h2>Demo-Link für Interessenten</h2><p class="hint">Wer den Link öffnet, klickt ohne Passwort durch eine eigene Musterfirma mit erfundenen Daten. Echte Firmen sind darüber nicht erreichbar.</p>
+  ${l ? `<div class="copyline" style="flex-wrap:wrap"><input id="demoUrl" readonly value="${esc(location.origin + l.path)}" aria-label="Demo-Link" style="min-width:220px"><button class="btn primary" type="button" data-copy="demoUrl">Link kopieren</button><button class="btn danger" type="button" data-demolink="off">Ausschalten</button></div>
+  <p class="note">Gültig bis ${fmtD(l.expires_at)}. ${l.visits ? `${l.visits}-mal gestartet, zuletzt am ${lgWhen(l.last_visit)}.` : "Noch nicht gestartet."} Beim Ausschalten enden alle laufenden Demos und ihre Daten werden gelöscht.</p>`
+    : `<button class="btn primary" type="button" data-demolink="on">Demo-Link einschalten</button><p class="note">Zurzeit ausgeschaltet. Nach dem Einschalten gilt der Link 30 Tage.</p>`}</div>`;
+}
+function backupCard() {
+  const when = b => b?.last_ok ? `zuletzt erfolgreich am ${fmtD(b.last_ok)} um ${fmtT(b.last_ok)} Uhr` : "noch nie erfolgreich";
+  const row = (kind, name, none) => {
+    const b = BACKUP[kind], [cls, txt] = !b ? ["warn", none] : !b.ok ? ["crit", "Fehler"] : b.overdue ? ["crit", "Überfällig"] : ["green", "In Ordnung"];
+    return `<tr><td><b style="font-weight:500">${name}</b><br><span class="pill ${cls}">${txt}</span></td><td class="muted">${b ? esc(when(b)) : ""}${b?.info ? `<br>${esc(b.info)}` : ""}</td></tr>`;
+  };
+  return `<div class="card"><h2>Datensicherung</h2><p class="hint">Läuft jede Nacht um 2 Uhr von selbst</p><div class="tbl-wrap"><table><tbody>
+  ${row("lokal", "Auf diesem Server", "Noch kein Lauf")}${row("extern", "Außerhalb des Servers", "Nicht eingerichtet")}${row("probe", "Probe-Wiederherstellung", "Noch kein Lauf")}</tbody></table></div></div>`;
+}
 function vAdmin() {
   if (!ADMIN) { loadAdmin().catch(e => toast(e.message)); return `<div class="empty">Wird geladen …</div>`; }
-  return adminTable();
+  return demoLinkCard() + adminTable();
 }
 function adminTable() {
   return `<div class="card"><div class="toolbar"><div><h2>Firmen</h2><p class="hint" style="margin:0">Jede Firma hat eigene Daten und eigene Zugänge</p></div><div style="flex:1"></div><button class="btn" type="button" id="musterlauf">Musterlauf Oliven anlegen</button><button class="btn primary" type="button" id="addCompany">+ Firma mit Inhaber anlegen</button></div>
   <div class="tbl-wrap"><table><thead><tr><th>Firma</th><th>Ort</th><th>Inhaber</th><th class="r">Zugänge</th><th class="r">Kunden</th><th>Angelegt</th><th></th></tr></thead><tbody>
   ${ADMIN.map(c => `<tr><td><b style="font-weight:500">${esc(c.name)}</b>${c.is_demo ? ` <span class="pill warn">Beispiel</span>` : ""}</td><td>${esc(c.city)}</td><td class="muted">${esc(c.owners || "–")}</td><td class="r num">${c.users}</td><td class="r num">${c.customers}</td><td class="num muted">${fmtD(c.created_at)}</td>
   <td class="r"><div class="row-actions"><button class="btn small" type="button" data-open-co="${c.id}">Öffnen</button><button class="btn small danger" type="button" data-del-co="${c.id}">Löschen</button></div></td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch keine Firmen.</td></tr>`}
-  </tbody></table></div><p class="note">Als Administrator kannst du jede Firma öffnen, zum Beispiel um bei der Einrichtung zu helfen. Das steht dann im Änderungsprotokoll der Firma.</p></div>`;
+  </tbody></table></div><p class="note">Als Administrator kannst du jede Firma öffnen, zum Beispiel um bei der Einrichtung zu helfen. Das steht dann im Änderungsprotokoll der Firma.</p></div>${backupCard()}`;
 }
 function addCompanyDialog(presets) {
   modal(`<header><div><h2>Firma mit Inhaber anlegen</h2><div class="muted" style="font-size:12.5px">Der Inhaber bekommt ein Startpasswort und richtet den Rest selbst ein</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
@@ -711,12 +792,12 @@ function lgDnDialog(p) {
 }
 function lgHandDialog(dn) {
   if (lgNeedStaff()) return;
-  const m = isMuster();
+  const m = isMuster(), g = isGuest();
   lgDialog(`Übergabe ${esc(dn.no)} an den Fahrer`, `${dn.packages} Packstücke`,
     `<label class="fld">Übergeben von<select id="ho-staff">${staffOpts("versand")}</select></label>
-     <label class="fld">Fahrer<input id="ho-driver" value="${m ? "Sami Aydin" : ""}" autocomplete="off"></label>
-     <label class="fld">Spedition<input id="ho-carrier" value="${m ? "Spedition Musterfahrt · Demo" : ""}" autocomplete="off"></label>
-     <label class="fld">Tour<input id="ho-tour" value="${m ? "DEMO-T-07" : ""}" autocomplete="off"></label>
+     <label class="fld">Fahrer<input id="ho-driver" value="${m || g ? "Sami Aydin" : ""}" autocomplete="off"></label>
+     <label class="fld">Spedition<input id="ho-carrier" value="${m ? "Spedition Musterfahrt · Demo" : g ? "Spedition Muster" : ""}" autocomplete="off"></label>
+     <label class="fld">Tour<input id="ho-tour" value="${m ? "DEMO-T-07" : g ? "T-07" : ""}" autocomplete="off"></label>
      <label class="fld">Übergebene Packstücke<input id="ho-pk" type="number" min="1" step="1" value=""></label>`,
     v => api("POST", `/api/lager/delivery-notes/${dn.id}/handover`, { staff_id: v("ho-staff"), driver: v("ho-driver"), carrier: v("ho-carrier"), tour: v("ho-tour"), packages: +v("ho-pk") }), "Übergabe buchen");
 }
@@ -931,6 +1012,7 @@ function importForm() {
     } catch (e) { showErr("#im-err", e.message); }
   };
   $("#im-check").addEventListener("click", check);
+  if (isGuest() && tourNow().id === "import") { ta.value = S.tour.csv; check(); }
   $("#im-file").addEventListener("change", async e => {
     const file = e.target.files[0]; if (!file) return;
     const buf = await file.arrayBuffer();
@@ -1021,8 +1103,8 @@ function shell() {
     <nav class="nav" id="nav"></nav>
     <div class="side-foot"><div class="who">
       ${comps.length > 1 || !inList ? `<select id="coSwitch" aria-label="Firma wechseln">${!inList && S ? `<option value="${S.company.id}" selected>${esc(S.company.name)} (Admin)</option>` : ""}${comps.map(c => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>` : ""}
-      <button class="linkbtn" type="button" data-demo style="text-align:left">${comps.some(c => c.is_demo) ? "Beispielfirma neu erzeugen" : "Beispielfirma öffnen"}</button>
-      <div class="me"><b title="${esc(ME.user.email)}">${esc(ME.user.name || ME.user.email)}</b><button class="linkbtn" type="button" data-logout>Abmelden</button></div>
+      ${isGuest() ? "" : `<button class="linkbtn" type="button" data-demo style="text-align:left">${comps.some(c => c.is_demo) ? "Beispielfirma neu erzeugen" : "Beispielfirma öffnen"}</button>`}
+      <div class="me"><b title="${isGuest() ? "" : esc(ME.user.email)}">${esc(ME.user.name || ME.user.email)}</b><button class="linkbtn" type="button" data-logout>${isGuest() ? "Demo beenden" : "Abmelden"}</button></div>
     </div></div>
   </aside>
   <div class="main">
@@ -1034,6 +1116,7 @@ function shell() {
       <button class="btn" id="newBtn" type="button" data-new="kunde">+ Neuer Kunde</button>
       <button class="btn primary" id="wizBtn" type="button" data-wizard>Einrichtung</button>
     </header>
+    ${isGuest() ? `<section class="tour" id="tour" aria-label="Rundgang"></section>` : ""}
     <main class="view" id="view"></main>
   </div></div>`;
 }
@@ -1049,28 +1132,103 @@ function render() {
   $("#brandName").textContent = S.company.name;
   $("#brandSub").textContent = (PRESETS()[S.company.preset]?.label || "Firmensystem") + (isOwner() ? " · Inhaber" : " · Mitarbeiter");
   $("#logoChar").textContent = (S.company.name.trim()[0] || "C").toUpperCase();
-  $("#demoTag").hidden = !S.company.is_demo;
+  $("#demoTag").hidden = !S.company.is_demo; if (isGuest()) $("#demoTag").textContent = "Demo";
   $("#wizBtn").hidden = !isOwner();
   document.title = `${v.t} · ${S.company.name}`;
+  drawTour();
   const view = $("#view");
   // Die Formular-Vorschau nicht neu laden, solange man auf der Website-Seite bleibt
   const key = cur + ":" + S.company.id;
-  if (cur === "website" && view.dataset.key === key) return;
+  if ((cur === "website" || (cur === "chatbot" && CB)) && view.dataset.key === key) return;
   view.dataset.key = key;
   const ae = document.activeElement, fid = ae && ae.id && view.contains(ae) ? ae.id : null, sel = fid && ("selectionStart" in ae) ? [ae.selectionStart, ae.selectionEnd] : null, sy = window.scrollY;
-  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, automatik: vAuto, website: vWebsite, datenschutz: vDS, team: vTeam, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
+  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, automatik: vAuto, website: vWebsite, chatbot: vChatbot, datenschutz: vDS, team: vTeam, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
   window.scrollTo(0, sy);
 }
-function route() { const h = location.hash.slice(1); cur = h || "cockpit"; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (cur === "lager" || cur === "belege") LG = null; render(); }
+function route() { const h = location.hash.slice(1); cur = h || "cockpit"; CB = null; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (!isGuest() && (cur === "lager" || cur === "belege")) LG = null; render(); }
 window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
+
+/* ---------- Rundgang für Demo-Besucher ---------- */
+// Der Stand kommt aus den echten Buchungen. Nur „gesehen“ (Auskunft, Export, Rückruf) merkt sich die Seite.
+let seen = {};
+const seenKey = () => "cos-tour-" + S.company.id;
+function setSeen(id, v) { seen[id] = v; try { sessionStorage.setItem(seenKey(), JSON.stringify(seen)); } catch (_) {} }
+const TOUR = [
+  { id: "import", t: "Bestellung einlesen", d: () => `Musterladen Mitte bestellt 40 Kartons: 10 Oliven, 18 Ajvar, 12 Bulgur. Die Datei kommt aus dem Warenwirtschaftsprogramm, niemand tippt sie ab.`, cta: "Bestellung einlesen",
+    dlg: /^Aufträge einlesen/, hint: "Die Beispieldatei ist schon eingefügt und geprüft. Klicken Sie unten auf „1 Auftrag übernehmen“.", go: () => importForm() },
+  { id: "alloc", t: "Ware zuteilen", d: () => `Das System sucht die Kartons mit dem kürzesten Haltbarkeitsdatum heraus und reserviert sie.`, cta: "Ware zuteilen",
+    dlg: /^Ware für/, hint: "Beim Ajvar reicht die erste Charge nicht. Das System nimmt 11 Kartons aus AJ-0412 und 7 aus der nächsten Charge.", go: x => lgAllocDialog(x.o) },
+  { id: "pick", t: "Packen", d: () => `Deniz packt die Ware und zählt nach. Stimmt die Zahl nicht, geht es nicht weiter.`, cta: "Packen bestätigen",
+    dlg: /^Entnahme/, hint: "Tippen Sie als Menge zuerst eine falsche Zahl ein, zum Beispiel 39. Danach die richtige: 40.", go: x => lgPickDialog(x.pick) },
+  { id: "note", t: "Lieferschein", d: () => `Der Lieferschein entsteht aus dem, was wirklich gepackt wurde, mit Charge und Haltbarkeitsdatum.`, cta: "Lieferschein erstellen",
+    dlg: /^Lieferschein/, hint: "Nora ist schon ausgewählt. Einfach unten bestätigen.", go: x => lgDnDialog(x.pick) },
+  { id: "hand", t: "Übergabe an den Fahrer", d: () => `Fahrer Sami Aydin holt die Ware ab. Ab jetzt ist klar, wer sie hat.`, cta: "An den Fahrer übergeben",
+    dlg: /^Übergabe/, hint: "Der Fahrer ist schon eingetragen. Zählen Sie nach und tippen Sie 40 ein.", go: x => lgHandDialog(x.dn) },
+  { id: "call", t: "Der Markt ruft an", d: () => `„Wo bleibt unsere Ware?“ Die Antwort steht fertig im Auftrag, mit Uhrzeit, Fahrer und Lieferschein.`, cta: "Antwort zeigen", go: x => showSeen("call", x) },
+  { id: "deliver", t: "Zustellung mit Bruch", d: () => `Beim Auspacken ist ein Karton Ajvar kaputt. Das wird sofort festgehalten.`, cta: "Zustellung bestätigen",
+    dlg: /^Zustellung/, hint: "Tragen Sie einen Namen ein, zum Beispiel „Frau Muster“, und beim Ajvar mit Charge AJ-0412 bei Bruch eine 1.", go: x => lgDelDialog(x.dn) },
+  { id: "clear", t: "Abweichung klären", d: () => `Solange der Bruch offen ist, kann niemand eine falsche Rechnung schreiben.`, cta: "Abweichung klären",
+    dlg: /^Abweichung/, hint: "Schreiben Sie kurz, was vereinbart wurde, zum Beispiel „Bruch telefonisch bestätigt“.", go: x => lgClearDialog(x.dn) },
+  { id: "export", t: "Geprüfte Mengen", d: x => `Geliefert ${x.dn.qty_units}, angenommen ${x.dn.qty_units - x.bad}. Diese Zahlen gehen als Datei zurück ins Warenwirtschaftsprogramm, dort entsteht die Rechnung.`, cta: "Datei herunterladen", go: () => { const a = document.createElement("a"); a.href = "/api/lager/delivery-notes.csv"; a.download = ""; a.click(); setSeen("export", "da"); render(); } },
+  { id: "recall", t: "Rückruf", d: () => `Der Lieferant ruft die Charge AJ-0412 zurück. Wer hat sie bekommen?`, cta: "Charge suchen", go: async () => { setSeen("recall", "da"); await recall(S.tour.batch); } },
+  { id: "end", t: "Geschafft", d: () => `Von der Bestellung bis zum Rückruf, jeder Schritt mit Name und Uhrzeit. Schauen Sie sich jetzt gern frei um oder beginnen Sie von vorn.` },
+];
+function tourState() {
+  const o = S.documents.find(b => b.type === "Auftrag" && b.customer_ref === S.tour.ref && b.status !== "storniert");
+  if (!o) return { o };
+  const x = lgTrace(o);
+  return { o, ...x, bad: x.lines.reduce((n, l) => n + lgBad(l), 0) };
+}
+function tourNow() {
+  const { o, pick, dn } = tourState();
+  const id = !o ? "import" : !pick ? "alloc" : pick.status === "offen" ? "pick" : !dn ? "note" : !dn.handed_at ? "hand"
+    : !dn.delivered_at ? (seen.call === "weiter" ? "deliver" : "call") : dn.deviation === "offen" ? "clear" : seen.export !== "weiter" ? "export" : seen.recall !== "weiter" ? "recall" : "end";
+  return TOUR.find(x => x.id === id);
+}
+function showSeen(id, x) { setSeen(id, "da"); lgSel = x.o.id; render(); $(".answer")?.scrollIntoView({ block: "center" }); }
+const AFTER = {
+  call: "Diese Antwort kann jeder im Büro sofort geben, ohne im Lager nachzufragen.",
+  export: "Die Datei liegt jetzt in Ihren Downloads. Darin steht zu jedem Artikel, was geliefert und was angenommen wurde.",
+  recall: "Drei Märkte, mit Lieferschein, Datum und Menge. Aus der Liste lässt sich jeder Markt sofort anrufen.",
+};
+function drawTour() {
+  const el = $("#tour"); if (!el || !LG) return;
+  const s = tourNow(), i = TOUR.indexOf(s), n = TOUR.length - 1, done = s.id === "end", da = seen[s.id] === "da";
+  const html = `<div class="tour-txt"><span class="tour-no">${done ? "Rundgang beendet" : `Rundgang · Schritt ${i + 1} von ${n}`}</span><b>${esc(s.t)}</b><p>${esc(da ? AFTER[s.id] : s.d(tourState()))}</p></div>
+  <div class="tour-btns"><button class="linkbtn" type="button" data-tour="restart">Von vorn</button>${done ? `<button class="btn" type="button" data-logout>Demo beenden</button>` : da ? `<button class="btn primary" type="button" data-tour="next">Weiter</button>` : `<button class="btn primary" type="button" data-tour="go">${esc(s.cta)}</button>`}</div>
+  <div class="tour-bar" aria-hidden="true"><i style="width:${Math.round(i / n * 100)}%"></i></div>`;
+  if (el.dataset.html === html) return;
+  el.dataset.html = html; el.innerHTML = html;
+}
+async function tourAct(what, btn) {
+  if (what === "restart") {
+    modal(`<header><div><h2>Von vorn beginnen?</h2></div></header><div class="body"><p style="margin:0">Ihre bisherigen Eingaben in der Demo werden gelöscht. Danach steht alles wieder am Anfang.</p></div><footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="tourReset">Von vorn beginnen</button></footer>`);
+    $("#tourReset").addEventListener("click", async ev => {
+      ev.target.disabled = true;
+      try { await api("POST", "/api/demo-visit/restart"); location.href = "/#lager"; location.reload(); } catch (e) { closeModal(); toast(e.message); }
+    });
+    return;
+  }
+  const s = tourNow();
+  if (what === "next") { setSeen(s.id, "weiter"); render(); window.scrollTo(0, 0); return; }
+  btn.disabled = true;
+  try {
+    if (cur !== "lager") { cur = "lager"; history.replaceState(null, "", "#lager"); }
+    await fetchLager();
+    const x = tourState(); lgQ = ""; if (x.o) lgSel = x.o.id;
+    render();
+    if (tourNow() === s) await s.go(x); // in einem zweiten Fenster kann der Schritt schon erledigt sein
+  } catch (e) { toast(e.message); }
+  finally { btn.disabled = false; }
+}
 
 /* ---------- Laden ---------- */
 async function refreshMe() { ME = await api("GET", "/api/me"); }
 async function refresh(silent) {
   try {
     S = await api("GET", "/api/state");
-    if (cur === "lager" || (cur === "belege" && LG)) await fetchLager();
+    if (cur === "lager" || isGuest() || (cur === "belege" && LG)) await fetchLager();
     render();
   } catch (e) {
     if (e.data?.noCompany) { S = null; noCompany(); return; }
@@ -1097,6 +1255,7 @@ function authBox(inner) {
   $("#root").innerHTML = `<div class="auth"><div class="box"><div class="brand"><div class="logo">C</div><div><b>Company OS</b><small>Kunden, Angebote, Rechnungen</small></div></div>${inner}</div></div>`;
 }
 function showLogin(msg) {
+  if (isGuest()) { ME = null; return authBox(`<h1>Demo beendet</h1><p class="sub">Vielen Dank fürs Ausprobieren. Über denselben Link können Sie die Demo jederzeit neu starten, solange er freigeschaltet ist.</p>`); }
   ME = null;
   authBox(`<h1>Anmelden</h1><p class="sub">Mit den Zugangsdaten, die du bekommen hast</p>
   <form id="loginForm" novalidate><p class="err" id="l-err" ${msg ? "" : "hidden"}>${esc(msg || "")}</p>
@@ -1151,6 +1310,7 @@ async function start() {
   $("#root").innerHTML = "";
   if (!ME.companyId) { noCompany(); return; }
   await refresh();
+  if (isGuest() && S) try { seen = JSON.parse(sessionStorage.getItem(seenKey())) || {}; } catch (_) {}
   route();
 }
 
@@ -1163,6 +1323,8 @@ function modal(html, wide) {
   $("#modalRoot [data-bg]").addEventListener("click", e => { if (e.target.hasAttribute("data-bg")) closeModal(); });
   $("#modalRoot").querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", closeModal));
   const h = $("#modalRoot h2"); if (h) { h.id = "modalTitle"; $("#modalRoot .modal").setAttribute("aria-labelledby", "modalTitle"); }
+  const hint = isGuest() && S && LG && tourNow().dlg?.test(h?.textContent) && tourNow().hint;
+  if (hint) $("#modalRoot .body").insertAdjacentHTML("afterbegin", `<p class="tour-hint">${esc(hint)}</p>`);
   const f = $("#modalRoot .body input:not([type=checkbox]), #modalRoot .body select") || $("#modalRoot .modal button"); f && f.focus();
 }
 function closeModal() { $("#modalRoot").innerHTML = ""; if (modalFrom?.isConnected) modalFrom.focus({ preventScroll: true }); modalFrom = null; if (MUSTER_PENDING) { const id = MUSTER_PENDING; MUSTER_PENDING = null; switchCompany(id).then(() => { location.hash = "#lager"; }); } }
@@ -1185,6 +1347,7 @@ document.addEventListener("click", async e => {
   if (t.closest("[data-wizard]")) { openWizard(); return; }
   if (t.closest("[data-erase]")) { eraseDialog(); return; }
   if (t.closest("[data-logout]")) { try { await api("POST", "/api/auth/logout"); } catch (_) {} showLogin(); return; }
+  const to = t.closest("[data-tour]"); if (to) { tourAct(to.dataset.tour, to); return; }
   if (t.closest("[data-demo]")) {
     const preset = S?.company?.preset || "handwerk";
     toast("Beispielfirma wird erzeugt …");
@@ -1207,6 +1370,7 @@ document.addEventListener("click", async e => {
   const rc = t.closest("[data-recall]"); if (rc) { recall(rc.dataset.recall); return; }
   const shp = t.closest("[data-ship]"); if (shp) { lgSel = shp.dataset.ship; lgQ = ""; location.hash = "#lager"; return; }
   if (t.id === "musterlauf") { musterDialog(); return; }
+  if (t.closest("#cb-add,#cb-sug,#cb-save,[data-cbdel],[data-cbtake],[data-cbdrop]")) { cbClick(t); return; }
   const cp = t.closest("[data-copy]"); if (cp) { copyText($("#" + cp.dataset.copy).value); return; }
   // Team
   const ur = t.closest("[data-ureset]"); if (ur) {
@@ -1247,6 +1411,7 @@ document.addEventListener("click", async e => {
   if (t.id === "totpEnable") { try { await api("POST", "/api/me/totp/enable", { code: $("#totpCode").value }); await refreshMe(); render(); toast("Zwei-Faktor-Anmeldung ist eingeschaltet."); } catch (err) { toast(err.message); } return; }
   if (t.id === "totpOff") { try { await api("POST", "/api/me/totp/disable", { password: $("#k-off").value }); await refreshMe(); render(); toast("Zwei-Faktor-Anmeldung ist ausgeschaltet."); } catch (err) { toast(err.message); } return; }
   // Admin
+  const dl = t.closest("[data-demolink]"); if (dl) { dl.disabled = true; try { DLINK = (await api("POST", "/api/admin/demo-link", { on: dl.dataset.demolink === "on" })).link; toast(DLINK ? "Demo-Link ist eingeschaltet." : "Demo-Link ist ausgeschaltet."); } catch (err) { toast(err.message); } render(); return; }
   if (t.id === "addCompany") { addCompanyDialog(PRESETS()); return; }
   const oc = t.closest("[data-open-co]"); if (oc) { switchCompany(oc.dataset.openCo); return; }
   const dc = t.closest("[data-del-co]"); if (dc) {
@@ -1282,7 +1447,7 @@ document.addEventListener("change", async e => {
   if (e.target.id === "coSwitch") switchCompany(e.target.value);
 });
 // Website-Formular in der Vorschau meldet neue Anfrage
-window.addEventListener("message", e => { if (e.origin === location.origin && e.data && e.data.cos === "lead") { refresh(); toast("Neue Anfrage über das Website-Formular ist eingegangen."); } });
+window.addEventListener("message", e => { if (e.origin === location.origin && e.data && e.data.cos === "lead") { refresh(); toast("Neue Anfrage über die Website ist eingegangen."); } });
 // Regelmäßig neu laden: Änderungen anderer Nutzer und Ergebnisse der Automatik
 setInterval(() => { if (S && !modalOpen() && !busy && document.visibilityState === "visible" && !["einstellungen", "konto"].includes(cur)) refresh(true); }, 20000);
 document.addEventListener("visibilitychange", () => { if (S && document.visibilityState === "visible" && !modalOpen()) refresh(true); });
