@@ -135,7 +135,7 @@ const pickLines = async (db, co, pickId) => (await db.query(
      FROM pick_lines pl JOIN articles a ON a.id=pl.article_id LEFT JOIN locations l ON l.id=pl.from_loc LEFT JOIN document_lines dl ON dl.id=pl.line_id
     WHERE pl.pick_id=$1 AND pl.company_id=$2 ORDER BY pl.pos`, [pickId, co.id])).rows;
 
-async function renderWarehouseDoc(db, co, kind, id) {
+async function renderWarehouseDoc(db, co, kind, id, { back } = {}) {
   const W = (sql, args) => one(db, sql, [...args]);
   if (kind === 'we') {
     const r = await W('SELECT * FROM receipts WHERE id=$1 AND company_id=$2', [id, co.id]); if (!r) return null;
@@ -170,7 +170,7 @@ async function renderWarehouseDoc(db, co, kind, id) {
       <tfoot><tr class="sum"><td colspan="3">Packstücke gesamt</td><td class="r">${dn.packages}</td></tr></tfoot></table></div>
       <p>Bruch oder Fehlmenge bitte hier eintragen (Position, Stückzahl):</p><div class="write"></div>
       <div class="sign"><div>Ware erhalten · Datum, Name</div><div>Unterschrift Empfänger</div></div>`,
-    { addr, meta: [['Belegdatum', fmtD(dn.created_at)], ['Kundennummer', esc(cu.no)], ['Kundenauftrag', esc(d.no)], ...refMeta(d), ['Packstücke', `${dn.packages}`], ['Erstellt von', esc(st ? st.name : '–')]] });
+    { addr, back, meta: [['Belegdatum', fmtD(dn.created_at)], ['Kundennummer', esc(cu.no)], ['Kundenauftrag', esc(d.no)], ...refMeta(d), ['Packstücke', `${dn.packages}`], ['Erstellt von', esc(st ? st.name : '–')]] });
   }
   // wa: Abholnachweis (intern)
   if (!dn.handed_at) return sheet(co, `Abholnachweis zu ${dn.no}`, '<p>Die Ware ist noch nicht an einen Fahrer übergeben.</p>', {});

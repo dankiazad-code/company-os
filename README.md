@@ -31,6 +31,11 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Bei der Zustellung werden Bruch und Fehlmenge je Position erfasst. Das Büro klärt die Abweichung, erst danach entsteht die Rechnung, und zwar nur über die angenommene Menge.
   - Rückruf: Herkunft, Empfänger und Restbestand einer Charge, als Druckseite und CSV.
   - Doppelt gesendete Buchungen, Nachdruck und doppelte Übergabe verändern den Bestand nicht (Tests `test/lager.test.js` und `test/positionen.test.js`).
+- **Kundenportal** (Menü „Kundenportal“, nur Inhaber, anfangs ausgeschaltet):
+  - Kunden melden sich unter `/portal/<schlüssel>` an und sehen nur ihre eigenen Lieferungen: Verlauf von der Bestellung bis zur Zustellung, Ware mit Charge und MHD, Lieferschein, gemeldete Abweichungen.
+  - Preise, Bestand, Lagerplätze, Fahrer und interne Notizen werden nicht übertragen. Der Lieferschein nennt wie auf Papier, wer ihn erstellt hat.
+  - Eigene Zugänge, getrennt von den Mitarbeitern. Der Inhaber legt sie an und gibt das Startpasswort weiter; es geht keine E-Mail raus.
+  - Eine E-Mail-Adresse gehört je Firma zu genau einem Kunden. Ein voraussichtlicher Liefertermin wird nicht angezeigt, weil Company OS ihn nicht erfasst.
 - **Austausch mit dem Warenwirtschaftsprogramm**:
   - Aufträge einlesen (`POST /api/orders/import`): CSV in UTF-8 mit `bestellnummer; kunde; artikel; menge; preis` (Preis optional), höchstens 2.000 Zeilen, mit Probelauf. `kunde` ist die Kundennummer oder der genaue Name, `artikel` die Artikelnummer. Dieselbe Bestellnummer eines Kunden wird nie doppelt angelegt.
   - Geprüfte Liefermengen ausgeben (`GET /api/lager/delivery-notes.csv`): nur zugestellte Lieferungen ohne offene Abweichung.
@@ -178,7 +183,7 @@ docker compose exec app node src/cli.js reset-password name@firma.de         # S
 - Passwort raten: Nach 5 falschen Versuchen ist der Absender für diesen Zugang 15 Minuten gesperrt, andere kommen weiter hinein. Nach 50 Versuchen von verschiedenen Absendern ist der Zugang selbst 15 Minuten gesperrt. Falsche Zwei-Faktor-Codes sind ebenso begrenzt, und jeder Code gilt nur einmal.
 - Die Anmeldung verrät nicht, ob es eine E-Mail-Adresse gibt.
 - Ändernde Anfragen brauchen einen eigenen Header (Schutz gegen CSRF). Content-Security-Policy, HSTS und X-Frame-Options sind gesetzt.
-- Jede Abfrage ist auf die Firma der Sitzung beschränkt. Das prüfen die Tests `test/flow.test.js` und `test/sicherheit.test.js`.
+- Jede Abfrage ist auf die Firma der Sitzung beschränkt. Das prüfen die Tests `test/flow.test.js` und `test/sicherheit.test.js`, für das Kundenportal `test/portal.test.js`.
 - Öffnet der Administrator eine fremde Firma, steht das in deren Änderungsprotokoll.
 - Die Datenbank ist nur im internen Docker-Netz erreichbar, das keinen Weg ins Internet hat. Die Container laufen ohne besondere Rechte.
 - `bash deploy/server-absichern.sh` richtet den Server ein: Sperre bei falschen SSH-Passwörtern, automatische Sicherheitsupdates, Firewall, Dateirechte. Mit `--nur-schluessel` ist SSH danach nur noch mit hinterlegtem Schlüssel möglich. Das greift erst, wenn sich root in den letzten 7 Tagen einmal mit Schlüssel angemeldet hat.
@@ -199,6 +204,7 @@ Aufbau:
 | `src/ops.js` | Fachlogik und Automatisierungen |
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
 | `src/nachbestellung.js` | Bestand je Artikel, Bestellvorschläge, Freigabe |
+| `src/portal.js`, `public/portal.*` | Kundenportal |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
 | `src/chatbot.js` | Website-Chatbot |
 | `src/ki-zugang.js` | KI-Zugang: Sperren, Limit, Verbrauch |

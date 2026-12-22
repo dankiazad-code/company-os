@@ -15,6 +15,7 @@ const N = require('./nachbestellung');
 const { createMusterlauf } = require('./muster');
 const besuch = require('./besuch');
 const { importOrders } = require('./import');
+const portal = require('./portal');
 const { toCsv } = require('./csv');
 const Bot = require('./chatbot');
 const KI = require('./ki');
@@ -389,12 +390,13 @@ app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (re
   const lief = (await q(`SELECT dn.no AS lieferschein, d.no AS auftrag, dn.ship_to AS lieferanschrift, dn.ship_hint AS lieferhinweis, dn.delivered_at AS zugestellt, dn.received_by AS angenommen_von, dn.deviation_note AS bemerkung
       FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1 ORDER BY dn.created_at`, [cu.id])).rows;
   const ki = (await q(`SELECT created_at AS zeitpunkt, model AS modell, status FROM ai_runs WHERE customer_id=$1 ORDER BY created_at`, [cu.id])).rows;
+  const portalZugaenge = (await q('SELECT name, email, created_at AS angelegt, last_login_at AS zuletzt_angemeldet FROM portal_users WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
   await tx(c => ops.audit(c, ctxOf(req), `Datenauskunft zu ${cu.no} erstellt (Art. 15 DSGVO)`));
   const out = {
     erstellt: new Date().toISOString(), verantwortlicher: { name: req.company.name, anschrift: `${req.company.street}, ${req.company.zip} ${req.company.city}`.trim(), email: req.company.email },
     person: { kundennummer: cu.no, name: cu.name, ansprechpartner: cu.contact, email: cu.email, telefon: cu.phone, strasse: cu.street, plz: cu.zip, ort: cu.city,
       quelle: cu.source, einwilligung: cu.consent, einwilligung_am: cu.consent_at, notiz: cu.note, angelegt: cu.created_at },
-    belege: docs, lieferungen: lief, emails: mails,
+    belege: docs, lieferungen: lief, emails: mails, kundenportal: portalZugaenge,
     ki_verarbeitung: ki.length ? { dienst: 'Anthropic (Claude API), USA', inhalt: 'Text der Anfrage ohne erkannte Kontaktdaten, Stand der eigenen Belege', vorgaenge: ki } : 'keine',
     zwecke: 'Bearbeitung von Anfragen, Angeboten, Aufträgen und Rechnungen (Art. 6 Abs. 1 lit. b DSGVO); Aufbewahrung von Rechnungen 8 Jahre (§ 147 AO).',
   };
@@ -819,17 +821,18 @@ app.get('/api/public/chat/:key', wrap(async (req, res) => {
   res.json(Bot.publicConfig(x.co, x.bot));
 }));
 app.post('/api/public/chat/:key', wrap(async (req, res) => {
-  if (!chatLimiter(req.ip)) return res.status(429).json({ error: 'Das waren viele Fragen auf einmal. Bitte versuchen Sie es in ein paar Minuten erneut.' });
+  if (!chatLimiter(A.ipKey(req.ip))) return res.status(429).json({ error: 'Das waren viele Fragen auf einmal. Bitte versuchen Sie es in ein paar Minuten erneut.' });
   const x = await publicBot(req);
   if (!x) return res.status(404).json({ error: 'Der Chat ist gerade nicht verfügbar.' });
   res.json(await Bot.reply(db.pool, x.co, x.bot, req.body?.messages));
 }));
 app.post('/api/public/chat/:key/lead', wrap(async (req, res) => {
-  if (!leadLimiter(req.ip)) return res.status(429).json({ error: 'Zu viele Anfragen. Bitte später erneut versuchen.' });
+  if (!leadLimiter(A.ipKey(req.ip))) return res.status(429).json({ error: 'Zu viele Anfragen. Bitte später erneut versuchen.' });
   const x = await publicBot(req);
   if (!x) return res.status(404).json({ error: 'Der Chat ist gerade nicht verfügbar.' });
   const b = req.body || {};
   if (b.website) return res.json({ ok: true }); // Honeypot gegen Bots
+  if (!leadCompanyLimiter(x.co.id)) return res.status(429).json({ error: 'Gerade gehen sehr viele Anfragen ein. Bitte später erneut versuchen.' });
   if (!b.consent) throw new UserError('Bitte bestätigen Sie die Einwilligung.');
   if (!ops.str(b.email) && !ops.str(b.phone)) throw new UserError('Bitte E-Mail oder Telefon angeben.');
   const r = await tx(c => ops.createCustomer(c, { company: x.co, user: null, ip: req.ip, label: 'Website-Chat' }, {
@@ -855,7 +858,7 @@ app.get('/demo/:key', wrap(async (req, res) => {
 }));
 const visitLimiter = A.rateLimiter(10, 10 * 60e3);
 app.post('/api/demo-visit', wrap(async (req, res) => {
-  if (!visitLimiter(req.ip)) return res.status(429).json({ error: 'Zu viele Versuche. Bitte in 10 Minuten erneut versuchen.' });
+  if (!visitLimiter(A.ipKey(req.ip))) return res.status(429).json({ error: 'Zu viele Versuche. Bitte in 10 Minuten erneut versuchen.' });
   const { user, company } = await tx(c => besuch.startVisit(c, { key: req.body.key, ip: req.ip }));
   if (req.user?.is_demo_visitor) await tx(c => besuch.endVisit(c, req.user));
   if (req.sessionHash) await q('DELETE FROM sessions WHERE token_hash=$1', [req.sessionHash]);
@@ -867,6 +870,8 @@ app.post('/api/demo-visit/restart', requireAuth, requireCompany, wrap(async (req
   await tx(c => besuch.restartVisit(c, ctxOf(req)));
   res.json({ ok: true });
 }));
+// ---------- Kundenportal ----------
+portal.mount(app, { requireAuth, requireCompany, requireOwner, ctxOf });
 
 // ---------- Statische Oberfläche ----------
 app.get('/healthz', wrap(async (req, res) => { await q('SELECT 1'); res.json({ ok: true }); }));
