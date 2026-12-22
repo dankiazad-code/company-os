@@ -43,6 +43,10 @@ async function createDemoCompany(user, presetKey, ip) {
     for (const [i, [name, price, unit]] of P.services.entries()) {
       services.push((await c.query('INSERT INTO services(company_id, name, price, unit, position) VALUES ($1,$2,$3,$4,$5) RETURNING *', [co.id, name, price, unit, i])).rows[0]);
     }
+    // Erfundene Einkaufspreise, damit die Gewinn-Auswertung etwas zeigt
+    for (const [i, x] of services.entries()) {
+      await c.query(`INSERT INTO cost_prices(company_id, service, valid_from, price, created_by) VALUES ($1,$2,'2020-01-01',$3,$4)`, [co.id, x.name, ops.r2(x.price * [0.62, 0.81, 0.54, 0.73][i % 4]), user.id]);
+    }
     const ctx = { company: co, user, ip, silent: true };
     const rand = rng(42);
     const DAY = ops.DAY;

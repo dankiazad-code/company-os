@@ -652,6 +652,9 @@ app.get('/api/export/invoices.csv', requireAuth, requireCompany, wrap(async (req
   sendCsv(res, `Rechnungen-${m ? m[0] : 'alle'}`, out);
 }));
 
+// ---------- Gewinn-Auswertung und Einkaufspreise (nur Inhaber) ----------
+require('./gewinn').routes(app, { guard: [requireAuth, requireCompany], wrap, tx, db, ctxOf, sendCsv });
+
 // ---------- Team (Inhaber verwaltet Zugänge seiner Firma) ----------
 app.get('/api/users', requireAuth, requireCompany, wrap(async (req, res) => {
   const r = await q(

@@ -186,6 +186,7 @@ const I = {
   admin: ic('<path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6"/>'),
   schicht: ic('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h3M13 17h3"/>'),
   schulung: ic('<path d="M2.5 9 12 4.5 21.5 9 12 13.5z"/><path d="M6.5 11v5c1.5 1.6 3.4 2.4 5.5 2.4s4-.8 5.5-2.4v-5M21.5 9v5.5"/>'),
+  gewinn: ic('<path d="M4 20h16M7 16v-4M12 16V8M17 16V4"/>'),
   lager: ic('<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/>'),
   ki: ic('<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9h8M8 12h5"/>'),
 };
@@ -207,6 +208,7 @@ function views() {
   // Mitarbeiter sehen den Assistenten erst, wenn er eingeschaltet ist
   if (isOwner() || S.ki) v.splice(3, 0, { id: "ki", t: "KI-Assistent", sub: "Anfragen beantworten und Angebote vorbereiten", ic: I.ki });
   if (isOwner()) v.push({ id: "portal", t: "Kundenportal", sub: "Kunden verfolgen ihre Lieferungen selbst", ic: I.kunden });
+  if (S.role === "owner" && !isGuest()) v.splice(3, 0, { id: "gewinn", t: "Gewinn", sub: "Welche Kunden und Produkte am meisten bringen, nur für dich als Inhaber", ic: I.gewinn });
   if (isOwner()) v.push({ id: "einstellungen", t: "Firma & Preise", sub: "Firmendaten, Rechnungsangaben, Leistungen", ic: I.set });
   v.push({ id: "konto", t: "Mein Zugang", sub: "Passwort und Zwei-Faktor-Anmeldung", ic: I.konto });
   if (isGuest()) return v.filter(x => !x.sep && !["team", "website", "chatbot", "ki", "schichten", "schulung", "konto"].includes(x.id));
@@ -1490,6 +1492,14 @@ function render() {
     view.dataset.key = key;
     view.innerHTML = `${banner()}<div></div>`;
     CosTeam.render(view.lastChild, { api, toast, me: ME.user, role: S.role, company: S.company, tabs: cur === "schulung" ? ["schulung"] : ["plan", "tausch", "frei"] });
+    return;
+  }
+  // Die Gewinn-Auswertung zeichnet gewinn.js selbst, damit eingetippte Preise beim Aktualisieren stehen bleiben
+  if (cur === "gewinn") {
+    if (view.dataset.key === key) return;
+    view.dataset.key = key;
+    view.innerHTML = `${banner()}<div class="gw"></div>`;
+    CosGewinn.render(view.lastChild, { api, toast });
     return;
   }
   view.dataset.key = key;

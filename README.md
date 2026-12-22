@@ -80,6 +80,11 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Löschung nach Art. 17: vollständig, oder nur Kontaktdaten, wenn Rechnungen aufbewahrt werden müssen.
   - Änderungsprotokoll: wer, wann, was, von welcher IP.
 - **Steuerberater-Export**: Rechnungen eines Monats als CSV-Datei (Excel-tauglich).
+- **Gewinn-Auswertung** (Menüpunkt „Gewinn“, nur für den Inhaber):
+  - Rangliste der Kunden und Produkte nach Rohgewinn, mit Umsatz und Marge, für Monat, Jahr, 12 Monate oder alles, auch als CSV. Ein Klick auf eine Zeile zeigt, woraus sie sich zusammensetzt.
+  - Einkaufspreise trägt der Inhaber dort ein, netto je Verkaufseinheit und mit „gilt ab“. Vor dem ersten Preis gilt der erste Preis. Für Leistungen ohne Ware sind es die direkten Kosten, 0 ist erlaubt.
+  - Umsatz sind alle gestellten Rechnungen abzüglich Stornos, auch unbezahlte. Bruch und Fehlmenge zählen als Verlust. Fehlt ein Einkaufspreis, steht dort „Preis fehlt“ statt eines Gewinns.
+  - Mitarbeiter, Demo-Besucher und der Plattform-Administrator bekommen weder Gewinn noch Einkaufspreise (Test `test/gewinn.test.js`).
 - **Beispielfirma** auf Knopfdruck, mit 24 erfundenen Kunden über 11 Monate. Gedacht zum Zeigen. E-Mails werden dort nie verschickt.
 
 ## Was es (noch) nicht kann
@@ -87,6 +92,7 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
 - Keine Teillieferungen: Je Auftrag gibt es eine Entnahme und einen Lieferschein. Abgelehnte Ware wird nicht automatisch zurückgebucht.
 - Vor dem Update auf Positionen wurde bei der Entnahme immer die älteste Charge eingetragen. Für diese alten Lieferungen ist die Zuordnung zu Kunden bei einem Rückruf nicht sicher; wo eine Charge dadurch überzogen ist, steht auf der Rückrufliste ein Hinweis.
 - Keine E-Rechnung (ZUGFeRD/XRechnung) und kein automatischer Bankabgleich. Zahlungen und Teilzahlungen bucht man mit „Zahlung buchen“.
+- Der Rohgewinn enthält keine Löhne, Miete, Fracht oder Mahngebühren. Der Einkaufspreis gilt je Artikel ab einem Tag, nicht je Charge.
 - Kein Logo-Upload.
 - Urlaub nur in ganzen Tagen, ohne Resturlaub aus dem Vorjahr und ohne Feiertage einzelner Bundesländer. Eine Krankmeldung im Urlaub schreibt keine Urlaubstage gut.
 - Tausch und Anträge lösen noch keine Benachrichtigung aus, sie erscheinen als Zahl im Schichtplan.
