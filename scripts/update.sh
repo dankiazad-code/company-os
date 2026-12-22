@@ -38,7 +38,7 @@ echo "1/4 Datenbank sichern"
 mkdir -p backups
 docker compose exec -T db pg_dump -Fc -U cos cos > "$SICHERUNG"
 chmod 600 "$SICHERUNG"
-docker compose exec -T db pg_restore -l < "$SICHERUNG" | grep -q 'TABLE DATA' || { echo "ABBRUCH: Die Sicherung ist nicht lesbar. Es wurde nichts verändert."; exit 1; }
+docker compose exec -T db pg_restore -l < "$SICHERUNG" | grep -c 'TABLE DATA' >/dev/null || { echo "ABBRUCH: Die Sicherung ist nicht lesbar. Es wurde nichts verändert."; exit 1; }
 echo "    gesichert: $PWD/$SICHERUNG ($(du -h "$SICHERUNG" | cut -f1))"
 
 echo "2/4 Neue Version bauen (die alte läuft weiter)"

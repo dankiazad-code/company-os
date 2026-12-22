@@ -896,9 +896,9 @@ app.post('/api/public/chat/:key/lead', wrap(async (req, res) => {
   if (!x) return res.status(404).json({ error: 'Der Chat ist gerade nicht verfügbar.' });
   const b = req.body || {};
   if (b.website) return res.json({ ok: true }); // Honeypot gegen Bots
-  if (!leadCompanyLimiter(x.co.id)) return res.status(429).json({ error: 'Gerade gehen sehr viele Anfragen ein. Bitte später erneut versuchen.' });
   if (!b.consent) throw new UserError('Bitte bestätigen Sie die Einwilligung.');
   if (!ops.str(b.email) && !ops.str(b.phone)) throw new UserError('Bitte E-Mail oder Telefon angeben.');
+  if (!leadCompanyLimiter(x.co.id)) return res.status(429).json({ error: 'Gerade gehen sehr viele Anfragen ein. Bitte später erneut versuchen.' });
   const r = await tx(c => ops.createCustomer(c, { company: x.co, user: null, ip: req.ip, label: 'Website-Chat' }, {
     name: b.company || b.name, contact: b.name, email: b.email, phone: b.phone,
     source: 'Website', consent: true, note: Bot.leadNote(b.message, b.messages),
