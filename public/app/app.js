@@ -95,6 +95,7 @@ let softT; function softDraw() { clearTimeout(softT); softT = setTimeout(async (
 const common = {
   back, again: () => draw(), login: () => { view = null; loginView(true); }, mic: () => Voice.toggle(),
   clock: el => clock(el.dataset.v),
+  copy: el => navigator.clipboard.writeText(el.dataset.v).then(() => toast('Adresse kopiert.'), () => toast('Kopieren ging nicht.')),
   img: el => sheet(`<img class="shot" alt="${esc(el.dataset.alt)}" src="/api/app/photos/${esc(el.dataset.id)}"><p style="margin-top:10px">${esc(el.dataset.alt)}</p><div class="btns"><button class="btn danger" data-v="del">Löschen</button><button class="btn" data-v="">Schließen</button></div>`).then(async v => {
     if (v !== 'del' || !await ask('Foto löschen?', 'Das Foto ist danach endgültig weg.', 'Löschen', 'Behalten', true)) return;
     try { toast((await api('DELETE', '/api/app/photos/' + el.dataset.id)).message); draw(); } catch (e) { toast(e.message); }
@@ -174,6 +175,8 @@ async function clock(action) {
 }
 setInterval(() => { const el = $('[data-worked]'), h = el && S.home && st.home(); if (h && h.time.state === 'arbeit') el.textContent = hm(h.time.workedMs + Date.now() - h.time.loaded); }, 15000);
 
+// Bewusst kein Link zu einem Kartendienst: Kundenadressen gehen nicht nach außen
+const copyBtn = a => (a ? `<button class="btn" type="button" data-a="copy" data-v="${esc(a)}">Adresse kopieren</button>` : '');
 const photoGrid = ps => (ps.length ? `<div class="photos">${ps.map(p => `<button type="button" data-a="img" data-id="${esc(p.id)}" data-alt="${esc([{ schaden: 'Schaden', beleg: 'Beleg', lieferung: 'Lieferung', sonstiges: 'Foto' }[p.kind], p.dn_no || p.customer || p.sku, p.note, p.by, fmtD(p.created_at)].filter(Boolean).join(' · '))}"><img loading="lazy" alt="" src="/api/app/photos/${esc(p.id)}">${p.kind === 'schaden' ? '<span class="tag bad">Schaden</span>' : ''}</button>`).join('')}</div>` : '');
 // Fotofeld in einem Formular; f.shot enthält danach das verkleinerte Bild
 const photoField = (label = 'Foto aufnehmen') => `<label class="btn" style="margin-top:14px">${ic('photo')}<span>${label}</span><input type="file" accept="image/*" capture="environment" hidden data-photo></label><img class="shot" hidden alt="Aufgenommenes Foto">`;
@@ -304,7 +307,7 @@ const V = {
     if (d) { dl.push(['Lieferschein', d.no || 'Nummer folgt', '']); if (d.driver) dl.push(['Fahrer', d.driver]); if (d.tour) dl.push(['Tour', d.tour]); if (d.handed_at) dl.push(['Übergeben', `${fmtD(d.handed_at)}, ${fmtT(d.handed_at)}`]); if (d.delivered_at) dl.push(['Zugestellt', `${fmtD(d.delivered_at)}, ${fmtT(d.delivered_at)}`], ['Angenommen von', d.received_by]); for (const s of d.signatures || []) dl.push(['Unterschrift', `${s.role === 'fahrer' ? 'Fahrer' : 'Empfänger'} ${s.name}`]); }
     return { title: cu.name, sub: o.no, live: true, html: `${step ? `<p style="margin-bottom:12px"><span class="tag ${step === 'fertig' ? 'good' : step === 'klaeren' ? 'bad' : ''}">${o.status === 'in Arbeit' ? STEP[step][0] : esc(o.status)}</span></p>` : ''}${act}
       <h2>Positionen</h2>${list(o.lines.map(l => { const t = l.service || l.name || ''; return `<div class="row"><div><b>${esc(t)}</b></div><span class="num">${esc(unit(Number(l.qty), l)).replace('.', ',')}</span></div>`; }))}
-      <h2>Kunde</h2><div class="card"><p>${esc(map) || 'Keine Adresse'}</p>${o.ship_hint ? `<p class="pre">${esc(o.ship_hint)}</p>` : ''}<div class="btns">${cu.phone ? `<a class="btn" href="tel:${esc(cu.phone.replace(/[^\d+]/g, ''))}">Anrufen</a>` : ''}${map ? `<a class="btn" target="_blank" rel="noreferrer" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(map)}">Karte</a>` : ''}<a class="btn" href="#kunde/${cu.id}">Kunde</a></div></div>
+      <h2>Kunde</h2><div class="card"><p>${esc(map) || 'Keine Adresse'}</p>${o.ship_hint ? `<p class="pre">${esc(o.ship_hint)}</p>` : ''}<div class="btns">${cu.phone ? `<a class="btn" href="tel:${esc(cu.phone.replace(/[^\d+]/g, ''))}">Anrufen</a>` : ''}${copyBtn(map)}<a class="btn" href="#kunde/${cu.id}">Kunde</a></div></div>
       ${dl.length ? `<h2>Versand</h2><div class="card"><dl class="kv">${dl.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>${d.deviation_note ? `<p class="pre" style="margin-top:10px">${esc(d.deviation_note)}</p>` : ''}${d.id ? `<div class="btns"><a class="btn" target="_blank" href="/lager/ls/${d.id}">Lieferschein ansehen</a></div>` : ''}</div>` : ''}
       ${o.photos.length ? `<h2>Fotos</h2>${photoGrid(o.photos)}` : ''}${d && d.id ? `<div class="btns"><a class="btn" href="#foto/auftrag/${id}">Foto hinzufügen</a></div>` : ''}`,
       on: {
@@ -368,14 +371,13 @@ const V = {
       const win = [s.from_min != null && 'ab ' + clockMin(s.from_min), s.to_min != null && 'bis ' + clockMin(s.to_min)].filter(Boolean).join(' ');
       return `<div class="card stop ${s.done ? 'done' : drive && s === next ? 'now' : ''}"><div class="stop-head"><span class="stop-no">${s.pos}</span><b>${esc(s.customer)}</b><span class="num">${s.done ? 'zugestellt' : 'ca. ' + clockMin(s.arrive_min)}</span></div>
         <p>${esc(addr) || 'Keine Adresse'}</p><p class="muted">${packs(s.orders.reduce((n, o) => n + o.packages, 0))}${win ? ` · Annahme ${win}` : ''}</p>${hints.map(h => `<p class="pre">${esc(h)}</p>`).join('')}
-        ${s.done ? '' : `<div class="btns">${addr ? `<button class="btn" type="button" data-a="copy" data-v="${esc(addr)}">Adresse kopieren</button>` : ''}${s.phone ? `<a class="btn" href="tel:${esc(s.phone.replace(/[^\d+]/g, ''))}">Anrufen</a>` : ''}</div>`}
+        ${s.done ? '' : `<div class="btns">${copyBtn(addr)}${s.phone ? `<a class="btn" href="tel:${esc(s.phone.replace(/[^\d+]/g, ''))}">Anrufen</a>` : ''}</div>`}
         ${drive ? openOrders.map(o => `<div class="btns"><a class="btn primary" href="#zustellung/${o.id}">${s.orders.length > 1 ? esc(o.dn_no || o.no) + ' ' : ''}Zustellen</a><button class="btn" type="button" data-a="fail" data-id="${o.id}" data-no="${esc(o.no)}">Nicht zugestellt</button></div>`).join('') : ''}</div>`;
     };
     return { title: t.no, sub: `${tourDay(t.day)} · ${t.vehicle}`, tab: 'start', live: true, html: `<div class="card ${t.state === 'fertig' ? 'good' : ''}"><p><b>${t.state === 'fertig' ? 'Tour erledigt' : drive ? 'Unterwegs' : `Abfahrt ${clockMin(t.start_min)} Uhr`}</b></p><p class="muted">${halte(t.stops.length)} · ${packs(t.packages)} · etwa ${t.km} km · zurück gegen ${clockMin(t.end_min)} Uhr${t.break_min ? ` · mit ${t.break_min} Minuten Pause` : ''}</p></div>
       ${t.state === 'freigegeben' ? (late ? '<p class="muted" style="margin:0 0 12px">Beladen kannst du die Tour am Tag der Abfahrt.</p>' : `<a class="btn primary big" style="margin-bottom:12px" href="#beladen/${t.id}">Beladen und losfahren</a>`) : ''}
       ${t.stops.map(stop).join('')}<p class="muted small">Zeiten sind geschätzt, ohne Verkehr. Dein Standort wird nicht erfasst.</p>`,
       on: {
-        copy: el => navigator.clipboard.writeText(el.dataset.v).then(() => toast('Adresse kopiert.'), () => toast('Kopieren ging nicht.')),
         fail: async el => {
           const why = ['Niemand da', 'Geschlossen', 'Annahme verweigert', 'Adresse nicht gefunden', 'Zeit reicht nicht'];
           const v = await sheet(`<h1>${esc(el.dataset.no)} nicht zugestellt</h1><p class="muted">Die Ware kommt mit zurück und wird neu eingeplant.</p>${list(why.map(w => `<button class="row" data-v="${w}"><div><b>${w}</b></div></button>`))}<div class="btns"><button class="btn" data-v="">Abbrechen</button></div>`);
@@ -464,7 +466,7 @@ const V = {
 
   async kunde(id) {
     const c = await api('GET', '/api/app/customers/' + id), adr = [c.street, [c.zip, c.city].filter(Boolean).join(' ')].filter(Boolean).join(', ');
-    return { title: c.name, sub: [c.no, c.stage].filter(Boolean).join(' · '), html: `<div class="card">${c.contact ? `<p><b>${esc(c.contact)}</b></p>` : ''}<p>${esc(adr) || '<span class="muted">Keine Adresse</span>'}</p><div class="btns">${c.phone ? `<a class="btn" href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">Anrufen</a>` : ''}${c.email ? `<a class="btn" href="mailto:${esc(c.email)}">E-Mail</a>` : ''}${adr ? `<a class="btn" target="_blank" rel="noreferrer" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(adr)}">Karte</a>` : ''}</div></div>
+    return { title: c.name, sub: [c.no, c.stage].filter(Boolean).join(' · '), html: `<div class="card">${c.contact ? `<p><b>${esc(c.contact)}</b></p>` : ''}<p>${esc(adr) || '<span class="muted">Keine Adresse</span>'}</p><div class="btns">${c.phone ? `<a class="btn" href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">Anrufen</a>` : ''}${c.email ? `<a class="btn" href="mailto:${esc(c.email)}">E-Mail</a>` : ''}${copyBtn(adr)}</div></div>
       <div class="btns" style="margin-bottom:14px"><a class="btn primary" href="#neuer-auftrag/${id}">Neuer Auftrag</a><a class="btn" href="#notiz/${id}">Notiz</a><a class="btn" href="#foto/kunde/${id}">Foto</a></div>
       ${c.note ? `<h2>Notizen</h2><div class="card pre">${esc(c.note)}</div>` : ''}
       ${c.documents.length ? `<h2>Belege</h2>${list(c.documents.map(d => { const inner = `<div><b>${esc(d.type)} ${esc(d.no)}</b><small>${fmtD(d.date)} · ${eur(d.gross)}</small></div><span class="tag ${/überfällig/.test(d.status) ? 'bad' : /bezahlt|erledigt|abgeschlossen/.test(d.status) ? 'good' : ''}">${esc(d.status)}</span>`; return d.type === 'Auftrag' ? `<a class="row" href="#auftrag/${d.id}">${inner}</a>` : `<a class="row" target="_blank" href="/doc/${d.id}">${inner}</a>`; }))}` : ''}
