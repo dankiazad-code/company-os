@@ -130,6 +130,8 @@ Der bisherige Stand bleibt als Datenbank `cos_alt_…` erhalten. Ist alles in Or
 bash deploy/aktualisieren.sh   # sichert, holt die neue Version, startet neu
 ```
 
+Sicherer geht es mit `bash scripts/update.sh <commit>`: Das Skript sichert zuerst die Datenbank, prüft die neue Version und stellt bei einem Fehler Code und Daten wieder her. Danach steht der Server fest auf diesem Commit; für ein späteres `git pull` vorher `git checkout main`.
+
 Datenbank-Änderungen laufen beim Start automatisch (`db/*.sql`, jede Datei genau einmal).
 
 ## Verwaltung über die Kommandozeile
