@@ -85,6 +85,24 @@
     return me;
   }
 
+  // Alle lesbaren Barcodes auf einem Foto: [[Text, Anzahl]]. Derselbe Barcode auf mehreren Kartons zählt je Karton.
+  async function codes(file) {
+    const [bmp] = await Promise.all([createImageBitmap(file, { imageOrientation: 'from-image' }), loadEngine()]);
+    const k = Math.min(1, 4000 / Math.max(bmp.width, bmp.height)), cv = document.createElement('canvas');
+    cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+    const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(bmp, 0, 0, cv.width, cv.height); bmp.close();
+    // Zwei Durchgänge in verschiedener Größe finden mehr. Gezählt wird der bessere je Barcode, nie die Summe.
+    const best = new Map();
+    for (const s of [1, 0.6]) {
+      let im = cv;
+      if (s < 1) { im = document.createElement('canvas'); im.width = Math.round(cv.width * s); im.height = Math.round(cv.height * s); im.getContext('2d', { willReadFrequently: true }).drawImage(cv, 0, 0, im.width, im.height); }
+      const r = await ZXingWASM.readBarcodes(im.getContext('2d').getImageData(0, 0, im.width, im.height), { formats: FORMATS, tryHarder: true, maxNumberOfSymbols: 255, textMode: 'Plain' }), n = new Map();
+      for (const x of r) if (x.isValid && x.text) { const t = (/^\](C1|d2|Q3|e0)$/.test(x.symbologyIdentifier) ? x.symbologyIdentifier : '') + x.text; n.set(t, (n.get(t) || 0) + 1); }
+      for (const [t, k2] of n) best.set(t, Math.max(k2, best.get(t) || 0));
+    }
+    return [...best];
+  }
+
   async function shrink(file, max = 1600) {
     const url = URL.createObjectURL(file);
     try {
@@ -112,5 +130,5 @@
     cv.signature = () => (strokes && len > 80 ? cv.toDataURL('image/png') : ''); // ein Tippen ist keine Unterschrift
   }
 
-  window.CosScan = { open, close, beep, shrink, signature, get active() { return !!current; } };
+  window.CosScan = { open, close, beep, shrink, codes, signature, get active() { return !!current; } };
 })();
