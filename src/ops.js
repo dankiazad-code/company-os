@@ -128,6 +128,7 @@ async function updateCustomer(c, ctx, id, f) {
 // Art. 17 DSGVO: ohne Belege vollständig löschen, mit Belegen (Aufbewahrungspflicht) Kontaktdaten entfernen.
 async function eraseCustomer(c, ctx, id) {
   const cu = await getCustomer(c, ctx.company.id, id);
+  await c.query('DELETE FROM portal_users WHERE customer_id=$1', [cu.id]); // Zugänge zum Kundenportal samt Sitzungen
   const n = (await c.query('SELECT count(*)::int AS n FROM documents WHERE customer_id=$1', [id])).rows[0].n;
   if (n === 0) {
     await c.query('DELETE FROM outbox WHERE customer_id=$1', [id]);

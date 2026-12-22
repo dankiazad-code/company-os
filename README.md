@@ -29,6 +29,11 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Bei der Zustellung werden Bruch und Fehlmenge je Position erfasst. Das Büro klärt die Abweichung, erst danach entsteht die Rechnung, und zwar nur über die angenommene Menge.
   - Rückruf: Herkunft, Empfänger und Restbestand einer Charge, als Druckseite und CSV.
   - Doppelt gesendete Buchungen, Nachdruck und doppelte Übergabe verändern den Bestand nicht (Tests `test/lager.test.js` und `test/positionen.test.js`).
+- **Kundenportal** (Menü „Kundenportal“, nur Inhaber, anfangs ausgeschaltet):
+  - Kunden melden sich unter `/portal/<schlüssel>` an und sehen nur ihre eigenen Lieferungen: Verlauf von der Bestellung bis zur Zustellung, Ware mit Charge und MHD, Lieferschein, gemeldete Abweichungen.
+  - Preise, Bestand, Lagerplätze, Fahrer und interne Notizen werden nicht übertragen. Der Lieferschein nennt wie auf Papier, wer ihn erstellt hat.
+  - Eigene Zugänge, getrennt von den Mitarbeitern. Der Inhaber legt sie an und gibt das Startpasswort weiter; es geht keine E-Mail raus.
+  - Eine E-Mail-Adresse gehört je Firma zu genau einem Kunden. Ein voraussichtlicher Liefertermin wird nicht angezeigt, weil Company OS ihn nicht erfasst.
 - **Austausch mit dem Warenwirtschaftsprogramm**:
   - Aufträge einlesen (`POST /api/orders/import`): CSV in UTF-8 mit `bestellnummer; kunde; artikel; menge; preis` (Preis optional), höchstens 2.000 Zeilen, mit Probelauf. `kunde` ist die Kundennummer oder der genaue Name, `artikel` die Artikelnummer. Dieselbe Bestellnummer eines Kunden wird nie doppelt angelegt.
   - Geprüfte Liefermengen ausgeben (`GET /api/lager/delivery-notes.csv`): nur zugestellte Lieferungen ohne offene Abweichung.
@@ -131,7 +136,7 @@ docker compose exec app node src/cli.js reset-password name@firma.de         # S
 
 - Passwörter werden mit scrypt gehasht. Sitzungen liegen nur als Hash in der Datenbank. Das Cookie ist `HttpOnly`, `Secure` und `SameSite=Strict`.
 - Ändernde Anfragen brauchen einen eigenen Header (Schutz gegen CSRF). Content-Security-Policy, HSTS und X-Frame-Options sind gesetzt.
-- Jede Abfrage ist auf die Firma der Sitzung beschränkt. Das prüft der Test `test/flow.test.js`.
+- Jede Abfrage ist auf die Firma der Sitzung beschränkt. Das prüft der Test `test/flow.test.js`, für das Kundenportal `test/portal.test.js`.
 - Die Datenbank ist nur im internen Docker-Netz erreichbar.
 
 ## Entwicklung
@@ -149,6 +154,7 @@ Aufbau:
 | `src/server.js` | Routen |
 | `src/ops.js` | Fachlogik und Automatisierungen |
 | `src/lager.js` | Lager, Chargen, Lieferung, Rückruf |
+| `src/portal.js`, `public/portal.*` | Kundenportal |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
 | `src/auth.js` | Passwörter und TOTP |
 | `src/demo.js` | Beispielfirma |

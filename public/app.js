@@ -97,6 +97,7 @@ function views() {
     { sep: true },
     { id: "team", t: "Team & Zugänge", sub: "Wer sich anmelden darf", ic: I.team },
   ];
+  if (isOwner()) v.push({ id: "portal", t: "Kundenportal", sub: "Kunden verfolgen ihre Lieferungen selbst", ic: I.kunden });
   if (isOwner()) v.push({ id: "einstellungen", t: "Firma & Preise", sub: "Firmendaten, Rechnungsangaben, Leistungen", ic: I.set });
   v.push({ id: "konto", t: "Mein Zugang", sub: "Passwort und Zwei-Faktor-Anmeldung", ic: I.konto });
   if (ME?.user.isAdmin) v.push({ id: "admin", t: "Administration", sub: "Firmen und Inhaber-Zugänge anlegen", ic: I.admin });
@@ -326,10 +327,10 @@ function vTeam() {
   </tbody></table></div>
   <p class="note"><b>Inhaber</b> verwalten Zugänge, Firmendaten, Preise und Automatisierungen und dürfen Daten löschen. <b>Mitarbeiter</b> arbeiten mit Kunden, Angeboten und Rechnungen.</p></div>`;
 }
-function credentialsModal(title, email, pw, extra) {
-  const text = `Adresse: ${location.origin}\nE-Mail: ${email}\nStartpasswort: ${pw}`;
+function credentialsModal(title, email, pw, extra, url = location.origin) {
+  const text = `Adresse: ${url}\nE-Mail: ${email}\nStartpasswort: ${pw}`;
   modal(`<header><div><h2>${esc(title)}</h2><div class="muted" style="font-size:12.5px">Das Startpasswort wird nur jetzt angezeigt. Beim ersten Anmelden muss ein eigenes Passwort gewählt werden.</div></div></header>
-  <div class="body"><div class="drawer-row"><span>Adresse</span><span>${esc(location.origin)}</span></div><div class="drawer-row"><span>E-Mail</span><span>${esc(email)}</span></div><p class="fld" style="margin-top:12px">Startpasswort</p><div class="secret">${esc(pw)}</div>${extra || ""}</div>
+  <div class="body"><div class="drawer-row"><span>Adresse</span><span style="overflow-wrap:anywhere;min-width:0;text-align:right">${esc(url)}</span></div><div class="drawer-row"><span>E-Mail</span><span>${esc(email)}</span></div><p class="fld" style="margin-top:12px">Startpasswort</p><div class="secret">${esc(pw)}</div>${extra || ""}</div>
   <footer><button class="btn" type="button" id="copyCred">Zugangsdaten kopieren</button><button class="btn primary" type="button" data-close>Fertig</button></footer>`);
   $("#copyCred").addEventListener("click", () => copyText(text));
 }
@@ -382,6 +383,43 @@ function companyPayload() {
 }
 
 /* ---------- Mein Zugang ---------- */
+/* ---------- Kundenportal (Verwaltung) ---------- */
+let PORTAL = null;
+async function loadPortal() { PORTAL = await api("GET", "/api/portal"); render(); }
+async function portalSwitch(on) {
+  try { await api("PUT", "/api/portal", { enabled: on }); closeModal(); toast(on ? "Kundenportal eingeschaltet." : "Kundenportal ausgeschaltet."); await loadPortal(); } catch (e) { toast(e.message); }
+}
+function vPortal() {
+  if (!PORTAL) { loadPortal().catch(e => toast(e.message)); return `<div class="empty">Wird geladen …</div>`; }
+  const p = PORTAL;
+  return `<div class="card"><div class="toolbar" style="margin:0"><div style="flex:1;min-width:220px"><h2>Das Portal ist ${p.enabled ? "eingeschaltet" : "ausgeschaltet"}</h2><p class="hint" style="margin:0">${p.enabled ? "Kunden mit Zugang können sich unter dieser Adresse anmelden." : "Von außen ist nichts erreichbar. Zugänge kannst du schon vorbereiten."}</p></div>
+    ${p.enabled ? `<button class="btn" type="button" id="portalOff">Ausschalten</button>` : `<button class="btn primary" type="button" id="portalOn">Einschalten</button>`}</div>
+    ${p.enabled ? `<div class="copyline" style="margin-top:14px"><input id="portalUrl" readonly value="${esc(location.origin + p.path)}" aria-label="Adresse des Kundenportals"><button class="btn" type="button" data-copy="portalUrl">Kopieren</button><a class="btn" href="${esc(p.path)}" target="_blank" rel="noopener">Öffnen</a></div>` : ""}</div>
+  <div class="card"><div class="toolbar"><div style="flex:1;min-width:220px"><h2>Zugänge der Kunden</h2><p class="hint" style="margin:0">Jeder Zugang gehört zu genau einem Kunden und zeigt nur dessen Lieferungen</p></div><button class="btn${p.enabled ? " primary" : ""}" type="button" id="addPortal">+ Zugang anlegen</button></div>
+  ${p.users.length ? `<div class="tbl-wrap"><table><thead><tr><th>Kunde</th><th>Person</th><th>Zuletzt angemeldet</th><th></th></tr></thead><tbody>
+  ${p.users.map(u => `<tr><td><b style="font-weight:500">${esc(u.customer)}</b><br><span class="muted">${esc(u.customer_no)}</span></td><td>${esc(u.name)}<br><span class="muted">${esc(u.email)}</span></td><td class="muted num">${u.last_login_at ? `${fmtD(u.last_login_at)} ${fmtT(u.last_login_at)}` : "noch nie"}</td>
+  <td class="r"><div class="row-actions"><button class="btn small" type="button" data-portalreset="${u.id}">Neues Passwort</button><button class="btn small danger" type="button" data-portalremove="${u.id}">Entfernen</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Noch kein Kunde hat einen Zugang.</div>`}
+  <p class="note">Kunden sehen Bestellung, Ware, Status, Lieferschein und gemeldete Abweichungen. Preise, Bestand, Lagerplätze, interne Notizen und andere Kunden sehen sie nicht.</p></div>`;
+}
+function portalUserDialog() {
+  const cs = S.customers.filter(c => !c.anonymized).sort((a, b) => a.name.localeCompare(b.name, "de"));
+  if (!cs.length) return toast("Lege zuerst einen Kunden an.");
+  modal(`<header><div><h2>Zugang zum Kundenportal</h2><div class="muted" style="font-size:12.5px">Es wird keine E-Mail verschickt. Du gibst die Zugangsdaten selbst weiter.</div></div><button class="btn small x" type="button" data-close>Schließen</button></header>
+  <div class="body"><p class="err" id="p-err" hidden></p><label class="fld">Kunde<select id="p-cust">${cs.map(c => `<option value="${c.id}">${esc(c.name)} (${esc(c.no)})</option>`).join("")}</select></label>
+  <label class="fld">Name der Person<input id="p-name" autocomplete="off"></label><label class="fld">E-Mail (zum Anmelden)<input id="p-email" type="email" autocomplete="off"></label></div>
+  <footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="p-save">Anlegen</button></footer>`);
+  const fill = () => { const c = cust($("#p-cust").value); $("#p-name").value = c.contact || ""; $("#p-email").value = c.email || ""; };
+  $("#p-cust").addEventListener("change", fill); fill();
+  $("#p-save").addEventListener("click", async ev => {
+    ev.target.disabled = true;
+    try {
+      const r = await api("POST", "/api/portal/users", { customerId: $("#p-cust").value, name: $("#p-name").value, email: $("#p-email").value });
+      await loadPortal();
+      credentialsModal("Zugang angelegt", r.email, r.tempPassword, PORTAL.enabled ? "" : `<p class="note">Das Portal ist noch ausgeschaltet. Der Zugang funktioniert erst, wenn du es einschaltest.</p>`, location.origin + PORTAL.path);
+    } catch (e) { showErr("#p-err", e.message); ev.target.disabled = false; }
+  });
+}
+
 function vKonto() {
   const u = ME.user;
   return `<div class="grid c11"><div class="card"><h2>Angemeldet als</h2><p class="hint">${esc(u.email)}</p>
@@ -1058,11 +1096,11 @@ function render() {
   if (cur === "website" && view.dataset.key === key) return;
   view.dataset.key = key;
   const ae = document.activeElement, fid = ae && ae.id && view.contains(ae) ? ae.id : null, sel = fid && ("selectionStart" in ae) ? [ae.selectionStart, ae.selectionEnd] : null, sy = window.scrollY;
-  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, automatik: vAuto, website: vWebsite, datenschutz: vDS, team: vTeam, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
+  view.innerHTML = { cockpit: vCockpit, kunden: vKunden, belege: vBelege, lager: vLager, automatik: vAuto, website: vWebsite, datenschutz: vDS, team: vTeam, portal: vPortal, einstellungen: vSettings, konto: vKonto, admin: vAdmin }[cur]();
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
   window.scrollTo(0, sy);
 }
-function route() { const h = location.hash.slice(1); cur = h || "cockpit"; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (cur === "lager" || cur === "belege") LG = null; render(); }
+function route() { const h = location.hash.slice(1); cur = h || "cockpit"; if (cur === "team") TEAM = null; if (cur === "admin") ADMIN = null; if (cur === "portal") PORTAL = null; if (cur === "lager" || cur === "belege") LG = null; render(); }
 window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
 
 /* ---------- Laden ---------- */
@@ -1223,6 +1261,25 @@ document.addEventListener("click", async e => {
     return;
   }
   if (t.id === "addUser") { addUserDialog(); return; }
+  // Kundenportal
+  if (t.id === "addPortal") { portalUserDialog(); return; }
+  if (t.id === "portalOn") { portalSwitch(true); return; }
+  if (t.id === "portalOff") {
+    modal(`<header><div><h2>Kundenportal ausschalten?</h2></div></header><div class="body"><p style="margin:0">Alle Kunden werden abgemeldet und kommen nicht mehr hinein. Die Zugänge bleiben gespeichert.</p></div><footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn danger solid" type="button" id="doOff">Ausschalten</button></footer>`);
+    $("#doOff").addEventListener("click", () => portalSwitch(false)); return;
+  }
+  const pr = t.closest("[data-portalreset]"); if (pr) {
+    const u = PORTAL.users.find(x => x.id === pr.dataset.portalreset);
+    modal(`<header><div><h2>Neues Startpasswort für ${esc(u.name)}?</h2></div></header><div class="body"><p style="margin:0">Das bisherige Passwort wird ungültig. ${esc(u.name)} wird im Kundenportal abgemeldet.</p></div><footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="doReset">Neues Passwort erzeugen</button></footer>`);
+    $("#doReset").addEventListener("click", async () => { try { const r = await api("POST", `/api/portal/users/${u.id}/reset`); credentialsModal("Neues Startpasswort", r.email, r.tempPassword, "", location.origin + PORTAL.path); loadPortal(); } catch (err) { toast(err.message); } });
+    return;
+  }
+  const px = t.closest("[data-portalremove]"); if (px) {
+    const u = PORTAL.users.find(x => x.id === px.dataset.portalremove);
+    modal(`<header><div><h2>Zugang von ${esc(u.name)} entfernen?</h2></div></header><div class="body"><p style="margin:0">${esc(u.name)} kann die Lieferungen von ${esc(u.customer)} danach nicht mehr ansehen.</p></div><footer><button class="btn" type="button" data-close>Abbrechen</button><button class="btn danger solid" type="button" id="doRemove">Entfernen</button></footer>`);
+    $("#doRemove").addEventListener("click", async () => { try { await api("DELETE", `/api/portal/users/${u.id}`); closeModal(); toast("Zugang entfernt."); loadPortal(); } catch (err) { toast(err.message); } });
+    return;
+  }
   // Einstellungen
   if (t.id === "svcAdd") { const l = $("#svcList"); l.insertAdjacentHTML("beforeend", svcRow({ name: "", price: 0, unit: "Pauschal" }, l.children.length)); l.lastElementChild.querySelector("input").focus(); return; }
   if (t.id === "saveSvc") { run(() => api("PUT", "/api/services", { services: readSvcRows() }), "Preisliste gespeichert."); return; }
@@ -1258,7 +1315,7 @@ document.addEventListener("click", async e => {
 });
 async function switchCompany(id) {
   if (!id) return;
-  try { await api("POST", "/api/session/company", { companyId: id }); await refreshMe(); $("#root").innerHTML = ""; TEAM = null; ADMIN = null; LG = null; lgSel = null; RC = { q: "", data: null, err: "" }; await refresh(); location.hash = "#cockpit"; }
+  try { await api("POST", "/api/session/company", { companyId: id }); await refreshMe(); $("#root").innerHTML = ""; TEAM = null; ADMIN = null; PORTAL = null; LG = null; lgSel = null; RC = { q: "", data: null, err: "" }; await refresh(); location.hash = "#cockpit"; }
   catch (err) { toast(err.message); }
 }
 document.addEventListener("keydown", e => {

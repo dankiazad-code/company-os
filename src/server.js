@@ -13,6 +13,7 @@ const { renderDocument, renderPublicForm, renderWarehouseDoc } = render;
 const L = require('./lager');
 const { createMusterlauf } = require('./muster');
 const { importOrders } = require('./import');
+const portal = require('./portal');
 const { toCsv } = require('./csv');
 const QR = require('qrcode');
 
@@ -339,12 +340,13 @@ app.get('/api/customers/:id/export', requireAuth, requireCompany, wrap(async (re
   const mails = (await q('SELECT subject, to_addr, status, created_at, sent_at FROM outbox WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
   const lief = (await q(`SELECT dn.no AS lieferschein, d.no AS auftrag, dn.ship_to AS lieferanschrift, dn.ship_hint AS lieferhinweis, dn.delivered_at AS zugestellt, dn.received_by AS angenommen_von, dn.deviation_note AS bemerkung
       FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1 ORDER BY dn.created_at`, [cu.id])).rows;
+  const portalZugaenge = (await q('SELECT name, email, created_at AS angelegt, last_login_at AS zuletzt_angemeldet FROM portal_users WHERE customer_id=$1 ORDER BY created_at', [cu.id])).rows;
   await tx(c => ops.audit(c, ctxOf(req), `Datenauskunft zu ${cu.no} erstellt (Art. 15 DSGVO)`));
   const out = {
     erstellt: new Date().toISOString(), verantwortlicher: { name: req.company.name, anschrift: `${req.company.street}, ${req.company.zip} ${req.company.city}`.trim(), email: req.company.email },
     person: { kundennummer: cu.no, name: cu.name, ansprechpartner: cu.contact, email: cu.email, telefon: cu.phone, strasse: cu.street, plz: cu.zip, ort: cu.city,
       quelle: cu.source, einwilligung: cu.consent, einwilligung_am: cu.consent_at, notiz: cu.note, angelegt: cu.created_at },
-    belege: docs, lieferungen: lief, emails: mails,
+    belege: docs, lieferungen: lief, emails: mails, kundenportal: portalZugaenge,
     zwecke: 'Bearbeitung von Anfragen, Angeboten, Aufträgen und Rechnungen (Art. 6 Abs. 1 lit. b DSGVO); Aufbewahrung von Rechnungen 8 Jahre (§ 147 AO).',
   };
   res.set('Content-Disposition', `attachment; filename="Auskunft-${cu.no}.json"`);
@@ -669,6 +671,9 @@ app.get('/f/:key', wrap(async (req, res) => {
   const s = await q('SELECT id, name, price, unit FROM services WHERE company_id=$1 ORDER BY position, name', [co.id]);
   res.type('html').send(renderPublicForm(co, s.rows, PRESETS));
 }));
+
+// ---------- Kundenportal ----------
+portal.mount(app, { requireAuth, requireCompany, requireOwner, ctxOf });
 
 // ---------- Statische Oberfläche ----------
 app.get('/healthz', wrap(async (req, res) => { await q('SELECT 1'); res.json({ ok: true }); }));
