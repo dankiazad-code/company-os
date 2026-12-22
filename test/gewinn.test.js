@@ -158,6 +158,9 @@ test('Gewinn nach Kunden und Produkten, nur für den Inhaber', { skip: !URL_ && 
     await ok(own('POST', '/api/demo', { preset: 'lebensmittel' }));
     const r = await ok(own('GET', '/api/gewinn'));
     assert.ok(r.total.complete && r.total.profit > 0 && r.customers.length > 5);
+    const rent = (await ok(own('GET', '/api/gewinn?zeitraum=alles'))).items.filter(x => /^Regalplatz-Miete/.test(x.name));
+    assert.strictEqual(rent.length, 1, 'Miete aller Monate steht in einer Zeile');
+    assert.ok(rent[0].complete && rent[0].profit === rent[0].revenue && rent[0].cost === 0);
     const m = await ok(admin('POST', '/api/admin/musterlauf', { zweiter: true }));
     await admin('POST', '/api/session/company', { companyId: m.companyId });
     assert.ok((await ok(admin('GET', '/api/gewinn'))).prices.every(p => p.cost > 0));

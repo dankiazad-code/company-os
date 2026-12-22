@@ -17,6 +17,11 @@ const PERIODS = {
 };
 const TZ = "AT TIME ZONE 'Europe/Berlin'";
 
+// Miete für Regalplätze heißt jeden Monat anders. Sie zählt als ein Produkt, und weil dafür nichts eingekauft wird,
+// kostet sie 0, solange der Inhaber keinen eigenen Wert einträgt.
+const RENT = 'Regalplatz-Miete';
+const isRent = id => `EXISTS (SELECT 1 FROM rental_charges rc WHERE rc.document_id = ${id})`;
+
 // Nur die Rolle Inhaber. Auch der Plattform-Administrator sieht die Zahlen einer fremden Firma nicht.
 const mayRead = req => req.role === 'owner' && !req.user.is_demo_visitor && !req.company.demo_expires_at;
 
@@ -26,17 +31,18 @@ async function pairs(c, coId, period) {
   return (await c.query(
     `WITH z AS (SELECT ${from} AS von, ${to} AS bis FROM (SELECT now() ${TZ} AS h) t),
      x AS (
-       SELECT d.customer_id, l.article_id, CASE WHEN l.article_id IS NULL THEN l.service ELSE '' END AS service, l.qty, l.amount, 0::numeric AS lost,
+       SELECT d.customer_id, l.article_id, CASE WHEN l.article_id IS NOT NULL THEN '' WHEN m.rent THEN '${RENT}' ELSE l.service END AS service, l.qty, l.amount, 0::numeric AS lost, m.rent,
               (COALESCE(o.delivered_at, o.date, d.delivered_at, d.date) ${TZ})::date AS tag
          FROM documents d JOIN document_lines l ON l.document_id = d.id CROSS JOIN z
          LEFT JOIN documents o ON d.type = 'Storno' AND o.company_id = d.company_id AND o.no = d.from_no -- Storno mit den Kosten seiner Rechnung
+         CROSS JOIN LATERAL (SELECT ${isRent('COALESCE(o.id, d.id)')} AS rent) m
         WHERE d.company_id = $1 AND d.type IN ('Rechnung','Storno') AND d.date ${TZ} >= z.von AND d.date ${TZ} < z.bis
        UNION ALL
-       SELECT d.customer_id, pl.article_id, '', 0, 0, pl.damaged_units + pl.missing_units, (dn.delivered_at ${TZ})::date
+       SELECT d.customer_id, pl.article_id, '', 0, 0, pl.damaged_units + pl.missing_units, false, (dn.delivered_at ${TZ})::date
          FROM pick_lines pl JOIN delivery_notes dn ON dn.pick_id = pl.pick_id JOIN documents d ON d.id = dn.order_id CROSS JOIN z
         WHERE pl.company_id = $1 AND pl.damaged_units + pl.missing_units > 0 AND dn.delivered_at ${TZ} >= z.von AND dn.delivered_at ${TZ} < z.bis)
      SELECT x.customer_id, x.article_id, x.service, cu.no AS customer_no, cu.name AS customer, a.sku, COALESCE(a.sku || ' · ' || a.name, x.service) AS item,
-            SUM(x.qty) AS qty, SUM(x.amount) AS revenue, SUM(x.lost) AS lost_units, bool_and(p.price IS NOT NULL) AS known,
+            SUM(x.qty) AS qty, SUM(x.amount) AS revenue, SUM(x.lost) AS lost_units, bool_and(p.price IS NOT NULL OR x.rent) AS known,
             COALESCE(SUM(round(x.qty * p.price, 2)), 0) AS cost, COALESCE(SUM(round(x.lost * p.price, 2)), 0) AS loss
        FROM x JOIN customers cu ON cu.id = x.customer_id LEFT JOIN articles a ON a.id = x.article_id
        LEFT JOIN LATERAL (
@@ -90,7 +96,7 @@ async function prices(c, co) {
        UNION ALL
        SELECT NULL, n.name, n.name, MAX(n.unit), MAX(n.price) FROM (
          SELECT s.name, s.unit, s.price FROM services s WHERE s.company_id = $1 AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.company_id = $1 AND (a.sku = s.name OR starts_with(s.name, a.sku || ' ·')))
-         UNION ALL SELECT l.service, l.unit, NULL FROM document_lines l JOIN documents d ON d.id = l.document_id WHERE l.company_id = $1 AND l.article_id IS NULL AND d.type = 'Rechnung') n
+         UNION ALL SELECT CASE WHEN ${isRent('d.id')} THEN '${RENT}' ELSE l.service END, l.unit, NULL FROM document_lines l JOIN documents d ON d.id = l.document_id WHERE l.company_id = $1 AND l.article_id IS NULL AND d.type = 'Rechnung') n
         GROUP BY n.name ORDER BY name`, [co.id]),
     c.query(`SELECT id, article_id, service, to_char(valid_from, 'YYYY-MM-DD') AS valid_from, price, valid_from <= (now() ${TZ})::date AS started
                FROM cost_prices WHERE company_id = $1 ORDER BY valid_from DESC`, [co.id]),
