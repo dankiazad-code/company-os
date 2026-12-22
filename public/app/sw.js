@@ -1,7 +1,7 @@
 'use strict';
 // Hält die App ohne Internet startbereit und zeigt Push-Nachrichten. Firmendaten (/api/…) werden hier nie gespeichert.
 const CACHE = 'cos-app-1';
-const SHELL = ['/app/', '/app/app.css', '/app/app.js', '/app/codes.js', '/app/voice.js', '/app/manifest.webmanifest', '/app/icon-192.png', '/app/vendor/zxing_reader.js', '/app/vendor/zxing_reader.wasm'];
+const SHELL = ['/app/', '/app/app.css', '/app/app.js', '/app/codes.js', '/app/voice.js', '/app/store.js', '/app/scan.js', '/app/manifest.webmanifest', '/app/icon-192.png', '/app/vendor/zxing_reader.js', '/app/vendor/zxing_reader.wasm'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
@@ -22,9 +22,9 @@ async function shell(req, key) {
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
-  if (u.pathname.startsWith('/app/vendor/')) e.respondWith(caches.match(u.pathname).then(r => r || fetch(e.request)));
+  if (u.pathname.startsWith('/app/vendor/')) e.respondWith(caches.match(u.pathname, { cacheName: CACHE }).then(r => r || fetch(e.request)));
   else if (e.request.mode === 'navigate' && u.pathname === '/app/') e.respondWith(shell(e.request, '/app/'));
-  else if (SHELL.includes(u.pathname) || u.pathname === '/team.js') e.respondWith(shell(e.request, u.pathname));
+  else if (SHELL.includes(u.pathname) || u.pathname === '/team.js' || u.pathname === '/team.css') e.respondWith(shell(e.request, u.pathname));
 });
 
 self.addEventListener('push', e => {

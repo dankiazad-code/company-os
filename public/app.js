@@ -1021,6 +1021,7 @@ function shell() {
     <nav class="nav" id="nav"></nav>
     <div class="side-foot"><div class="who">
       ${comps.length > 1 || !inList ? `<select id="coSwitch" aria-label="Firma wechseln">${!inList && S ? `<option value="${S.company.id}" selected>${esc(S.company.name)} (Admin)</option>` : ""}${comps.map(c => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>` : ""}
+      <a class="linkbtn" href="/app/" style="text-align:left">Handy-App öffnen</a>
       <button class="linkbtn" type="button" data-demo style="text-align:left">${comps.some(c => c.is_demo) ? "Beispielfirma neu erzeugen" : "Beispielfirma öffnen"}</button>
       <div class="me"><b title="${esc(ME.user.email)}">${esc(ME.user.name || ME.user.email)}</b><button class="linkbtn" type="button" data-logout>Abmelden</button></div>
     </div></div>
