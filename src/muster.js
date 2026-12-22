@@ -81,6 +81,9 @@ async function createMusterlauf(c, { user, ip }, { guestEmail, guestName, zweite
   const second = zweiter ? await addSecondOrder(c, ctx, art) : null;
 
   await seedTeam(c, ctx);
+  // Erfundene Einkaufspreise für die Gewinn-Auswertung; der Gast-Zugang (Mitarbeiter) sieht sie nicht
+  await c.query(`INSERT INTO cost_prices(company_id, article_id, valid_from, price, created_by)
+                 SELECT a.company_id, a.id, '2020-01-01', v.price, $2 FROM articles a JOIN (VALUES ('DEMO-OL-01', 26.9), ('DEMO-AJ-01', 19.8), ('DEMO-BU-01', 12.6)) v(sku, price) ON v.sku = a.sku WHERE a.company_id = $1`, [co.id, user.id]);
 
   // Vorführbereiter Zugang für die Geschäftsführung (Rolle Mitarbeiter, Startpasswort nur einmal angezeigt)
   const guest = await addUser(c, ctx, { name: guestName || 'Geschäftsführung (Gast)', email: guestEmail || GUEST_DEFAULT, role: 'member' });
