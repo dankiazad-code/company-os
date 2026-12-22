@@ -3,6 +3,9 @@
 const { FLOWS } = require('./catalog');
 const { queueMail } = require('./mail');
 
+// erst beim Aufruf laden: mahnung.js baut selbst auf dieser Datei auf
+const mahnung = () => require('./mahnung');
+
 class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
 
 const DAY = 864e5;
@@ -57,6 +60,11 @@ function cleanCustomer(f) {
   };
   if (!out.name) throw new UserError('Bitte einen Namen eingeben.');
   if (out.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(out.email)) throw new UserError('Die E-Mail-Adresse sieht nicht richtig aus.');
+  // Eigenes Zahlungsziel nur anfassen, wenn das Formular es mitschickt
+  if (f.pay_days !== undefined) {
+    out.pay_days = f.pay_days === null || f.pay_days === '' ? null : Number(f.pay_days);
+    if (out.pay_days !== null && !(Number.isInteger(out.pay_days) && out.pay_days >= 0 && out.pay_days <= 180)) throw new UserError('Das Zahlungsziel muss zwischen 0 und 180 Tagen liegen.');
+  }
   return out;
 }
 
@@ -83,9 +91,9 @@ async function createCustomer(c, ctx, f, { serviceId = null, viaWebsite = false,
   const d = cleanCustomer(f);
   const no = await nextNo(c, ctx.company.id, 'K');
   const r = await c.query(
-    `INSERT INTO customers(company_id, no, name, contact, email, phone, street, zip, city, source, consent, consent_at, note, created_by, created_at, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $11 THEN COALESCE($14, now()) END,$12,$13,COALESCE($14, now()),COALESCE($14, now())) RETURNING *`,
-    [ctx.company.id, no, d.name, d.contact, d.email, d.phone, d.street, d.zip, d.city, d.source, d.consent, d.note, ctx.user ? ctx.user.id : null, at]);
+    `INSERT INTO customers(company_id, no, name, contact, email, phone, street, zip, city, source, consent, consent_at, note, created_by, created_at, updated_at, pay_days)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $11 THEN COALESCE($14, now()) END,$12,$13,COALESCE($14, now()),COALESCE($14, now()),$15) RETURNING *`,
+    [ctx.company.id, no, d.name, d.contact, d.email, d.phone, d.street, d.zip, d.city, d.source, d.consent, d.note, ctx.user ? ctx.user.id : null, at, d.pay_days ?? null]);
   const cu = r.rows[0];
   await audit(c, ctx, `Kunde ${cu.no} angelegt${cu.consent ? ' (mit Einwilligung)' : ''}${viaWebsite ? ` über ${viaWebsite === true ? 'das Website-Formular' : viaWebsite}` : ''}`);
 
@@ -118,9 +126,9 @@ async function updateCustomer(c, ctx, id, f) {
   const d = cleanCustomer(f);
   const consentAt = d.consent ? (cu.consent ? cu.consent_at : new Date()) : null;
   await c.query(
-    `UPDATE customers SET name=$3, contact=$4, email=$5, phone=$6, street=$7, zip=$8, city=$9, source=$10, consent=$11, consent_at=$12, note=$13, updated_at=now()
+    `UPDATE customers SET name=$3, contact=$4, email=$5, phone=$6, street=$7, zip=$8, city=$9, source=$10, consent=$11, consent_at=$12, note=$13, pay_days=$14, updated_at=now()
       WHERE id=$1 AND company_id=$2`,
-    [id, ctx.company.id, d.name, d.contact, d.email, d.phone, d.street, d.zip, d.city, d.source, d.consent, consentAt, d.note]);
+    [id, ctx.company.id, d.name, d.contact, d.email, d.phone, d.street, d.zip, d.city, d.source, d.consent, consentAt, d.note, d.pay_days === undefined ? cu.pay_days : d.pay_days]);
   const changes = Object.keys(d).filter(k => String(d[k]) !== String(cu[k])).join(', ');
   await audit(c, ctx, `Kunde ${cu.no} geändert${changes ? ': ' + changes : ''}`);
 }
@@ -141,6 +149,7 @@ async function eraseCustomer(c, ctx, id) {
   await c.query(`UPDATE outbox SET to_addr='(entfernt)', body='(entfernt nach Art. 17 DSGVO)' WHERE customer_id=$1`, [id]);
   // Namen und Bemerkungen aus der Zustellung stehen auch in älteren Aktivitätstexten
   const dns = (await c.query('SELECT dn.id, dn.received_by, dn.deviation_note FROM delivery_notes dn JOIN documents d ON d.id=dn.order_id WHERE d.customer_id=$1', [id])).rows;
+  await c.query(`UPDATE documents SET dun_hold_note='' WHERE customer_id=$1`, [id]);
   const words = [cu.contact, cu.email, cu.phone, ...dns.map(x => x.received_by)].filter(w => w && w.length > 2 && w !== '(entfernt)');
   for (const w of new Set(words)) {
     await c.query(`UPDATE activity_log SET text=replace(text, $2, '(entfernt)') WHERE company_id=$1 AND strpos(text, $2) > 0 AND (strpos(text, $3) > 0 OR EXISTS (
@@ -194,7 +203,7 @@ async function createDoc(c, ctx, type, cu, x) {
   const h = head(lines);
   if (!(h.gross < 1e10)) throw new UserError('Der Betrag ist zu groß. Bitte Menge und Preis prüfen.');
   const no = await nextNo(c, co.id, PREFIX[type], at);
-  const due = type === 'Rechnung' ? new Date(at.getTime() + 14 * DAY) : null;
+  const due = type === 'Rechnung' ? new Date(at.getTime() + (cu.pay_days ?? co.pay_days ?? 14) * DAY) : null;
   // Lieferhinweis aus der Kundennotiz übernehmen („Lieferhinweis: …“), sofern keiner mitkommt
   if (!x.ship_hint && cu.note) { const m = String(cu.note).match(/Lieferhinweis:\s*([^\n]+)/i); if (m) x = { ...x, ship_hint: m[1].trim() }; }
   const d = (await c.query(
@@ -276,6 +285,28 @@ async function acceptedLines(c, d) {
   if (dn.deviation === 'offen') throw new UserError(`Zu ${dn.no} ist eine Abweichung offen (Bruch oder Fehlmenge). Bitte zuerst klären, dann entsteht die Rechnung.`, 409);
   const got = new Map((await c.query('SELECT line_id, SUM(qty_units - damaged_units - missing_units)::int AS n FROM pick_lines WHERE pick_id=$1 GROUP BY line_id', [dn.pick_id])).rows.map(r => [r.line_id, r.n]));
   return { lines: lines.map(l => (l.article_id ? { ...l, qty: got.get(l.id) || 0 } : l)).filter(l => l.qty > 0), stock: true, delivered_at: dn.delivered_at };
+}
+
+// Was für eine gültige Rechnung noch fehlt (§ 14 UStG)
+function invoiceGaps(co, cu) {
+  const out = [];
+  if (!co.street || !co.zip || !co.city) out.push('Anschrift der Firma');
+  if (!co.tax_no && !co.vat_id) out.push('Steuernummer oder USt-IdNr.');
+  if (!cu.street && !cu.city) out.push('Anschrift des Kunden');
+  return out;
+}
+
+// Nach bestätigter Zustellung ohne offene Abweichung: Auftrag abschließen und berechnen, ohne dass jemand klickt.
+// Gibt den Satz für die Rückmeldung zurück.
+async function invoiceDelivered(c, ctx, orderId) {
+  const co = ctx.company, d = await getDoc(c, co.id, orderId, true);
+  if (d.status !== 'in Arbeit' || !await flowOn(c, co.id, 5)) return '';
+  const gaps = co.is_demo ? [] : invoiceGaps(co, await getCustomer(c, co.id, d.customer_id));
+  if (gaps.length) {
+    await log(c, ctx, 5, `Rechnung zu ${d.no} wartet: Es fehlt ${gaps.join(', ')}`);
+    return `Die Rechnung wartet noch, es fehlt: ${gaps.join(', ')}.`;
+  }
+  return docAction(c, ctx, d.id, 'finish');
 }
 
 async function createOffer(c, ctx, f) {
@@ -378,31 +409,9 @@ async function docAction(c, ctx, id, action) {
   }
   if (action === 'pay') {
     if (d.type !== 'Rechnung' || d.status !== 'offen') bad();
-    await c.query(`UPDATE documents SET status='bezahlt', paid_at=now() WHERE id=$1`, [id]);
-    await log(c, ctx, 6, `Zahlung ${eur(d.gross)} von ${cu.name} gebucht, ${d.no} bezahlt`, true);
-    await audit(c, ctx, `Zahlung zu ${d.no} gebucht`);
-    if (await flowOn(c, co.id, 8) && cu.email && !cu.anonymized) {
-      const link = co.review_url ? `\n\nWenn Sie zufrieden waren, freuen wir uns sehr über eine kurze Bewertung:\n${co.review_url}` : '';
-      await queueMail(c, co, { to: cu.email, customerId: cu.id, documentId: id, flow: 8,
-        subject: `Vielen Dank, ${cu.contact || cu.name}`,
-        body: `Guten Tag${cu.contact ? ' ' + cu.contact : ''},\n\nIhre Zahlung zu ${d.no} ist eingegangen. Vielen Dank für Ihr Vertrauen.${link}` });
-      await log(c, ctx, 8, `Dankes-E-Mail${co.review_url ? ' mit Bewertungslink' : ''} an ${cu.name} erstellt`);
-      return 'Bezahlt. Die Dankes-E-Mail ist erstellt.';
-    }
-    return 'Zahlung gebucht.';
+    return mahnung().bookPayment(c, ctx, d, cu);
   }
-  if (action === 'dun') {
-    if (d.type !== 'Rechnung' || d.status !== 'offen' || d.second_dun) bad();
-    await c.query(`UPDATE documents SET second_dun=true, reminded=GREATEST(reminded,2) WHERE id=$1`, [id]);
-    if (cu.email && !cu.anonymized) {
-      await queueMail(c, co, { to: cu.email, customerId: cu.id, documentId: id, flow: 7,
-        subject: `2. Mahnung zu Rechnung ${d.no}`,
-        body: docMailBody(co, d, cu, `leider konnten wir zu unserer Rechnung ${d.no} bis heute keinen Zahlungseingang feststellen, auch nicht nach unserer Zahlungserinnerung. Wir bitten Sie, den offenen Betrag innerhalb von 7 Tagen zu überweisen.`) });
-    }
-    await log(c, ctx, 7, `2. Mahnung zu ${d.no} an ${cu.name} freigegeben`, true);
-    await audit(c, ctx, `2. Mahnung ${d.no} freigegeben`);
-    return '2. Mahnung freigegeben.';
-  }
+  if (action === 'dun') return (await mahnung().approve(c, ctx, d, cu)).message;
   if (action === 'cancel') {
     // GoBD: Rechnungen werden nicht gelöscht, sondern storniert. Der Beleg bleibt erhalten.
     if (d.type === 'Auftrag') {
@@ -434,8 +443,8 @@ async function docAction(c, ctx, id, action) {
         subject: `Storno ${no} zu Rechnung ${d.no}`, body: docMailBody(co, st, cu, `unsere Rechnung ${d.no} ist storniert. Bitte überweisen Sie dazu nichts mehr.`) });
     }
     await audit(c, ctx, `Rechnung ${d.no} storniert mit ${no}${back ? `, Auftrag ${back.no} wieder offen` : ''}`);
-    await log(c, ctx, null, `Rechnung ${d.no} storniert, Stornobeleg ${no} erstellt`, true);
-    return `Rechnung ${d.no} ist storniert, Stornobeleg ${no} ist erstellt.${back ? ` ${back.no} kann neu berechnet werden.` : ''}`;
+    await log(c, ctx, null, `Rechnung ${d.no} storniert, Stornobeleg ${no} erstellt${d.paid > 0 ? `. ${eur(d.paid)} waren schon bezahlt und sind zu erstatten oder zu verrechnen` : ''}`, true);
+    return `Rechnung ${d.no} ist storniert, Stornobeleg ${no} ist erstellt.${back ? ` ${back.no} kann neu berechnet werden.` : ''}${d.paid > 0 ? ` Achtung: ${eur(d.paid)} waren schon bezahlt, bitte erstatten oder verrechnen.` : ''}`;
   }
   if (action === 'delete') {
     if (d.type === 'Rechnung') throw new UserError('Rechnungen dürfen nicht gelöscht werden (GoBD). Nutze „Stornieren“.');
@@ -468,22 +477,7 @@ async function runTimedRules(c, ctx, now = new Date()) {
       n++;
     }
   }
-  if (await flowOn(c, co.id, 7)) {
-    const { rows } = await c.query(
-      `SELECT d.*, cu.name AS cname, cu.contact, cu.email, cu.anonymized FROM documents d JOIN customers cu ON cu.id=d.customer_id
-        WHERE d.company_id=$1 AND d.type='Rechnung' AND d.status='offen' AND d.reminded=0 AND d.date <= $2 FOR UPDATE OF d`,
-      [co.id, new Date(now - 14 * DAY)]);
-    for (const d of rows) {
-      await c.query('UPDATE documents SET reminded=1 WHERE id=$1', [d.id]);
-      if (d.email && !d.anonymized) {
-        await queueMail(c, co, { to: d.email, customerId: d.customer_id, documentId: d.id, flow: 7,
-          subject: `Zahlungserinnerung zu Rechnung ${d.no}`,
-          body: `Guten Tag${d.contact ? ' ' + d.contact : ''},\n\nsicher ist es Ihrer Aufmerksamkeit entgangen: Unsere Rechnung ${d.no} über ${eur(d.gross)} war am ${fmtD(d.due)} fällig. Bitte überweisen Sie den Betrag${co.iban ? ' auf ' + co.iban : ''}, Verwendungszweck ${d.no}. Falls Sie bereits gezahlt haben, betrachten Sie diese E-Mail bitte als gegenstandslos.` });
-      }
-      await log(c, ctx, 7, `Zahlungserinnerung zu ${d.no} an ${d.cname}${d.email ? ' per E-Mail erstellt' : ' fällig (keine E-Mail hinterlegt)'}`);
-      n++;
-    }
-  }
+  if (await flowOn(c, co.id, 7)) n += await mahnung().runReminders(c, ctx, now);
   return n;
 }
 
@@ -498,5 +492,5 @@ async function setFlow(c, ctx, flowId, enabled) {
 
 module.exports = {
   UserError, DAY, r2, mul, vatOf, eur, fmtD, flowOn, log, audit, nextNo, str,
-  createCustomer, updateCustomer, eraseCustomer, getCustomer, getDoc, linesOf, taxes, head, rateFor, createDoc, createOffer, createOrder, docAction, runTimedRules, setFlow,
+  createCustomer, updateCustomer, eraseCustomer, getCustomer, getDoc, linesOf, taxes, head, rateFor, createDoc, createOffer, createOrder, invoiceGaps, invoiceDelivered, docAction, runTimedRules, setFlow,
 };

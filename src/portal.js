@@ -120,7 +120,7 @@ portal.get('/api/me', (req, res) => {
 
 const loginLimiter = A.rateLimiter(20, 10 * 60e3);
 portal.post('/api/login', wrap(async (req, res) => {
-  if (!loginLimiter(req.ip)) return res.status(429).json({ error: 'Zu viele Versuche. Bitte versuchen Sie es in 10 Minuten erneut.' });
+  if (!loginLimiter(A.ipKey(req.ip))) return res.status(429).json({ error: 'Zu viele Versuche. Bitte versuchen Sie es in 10 Minuten erneut.' });
   const email = str(req.body.email, 200).toLowerCase(), pw = String(req.body.password || '').slice(0, 300);
   const u = (await q('SELECT pu.*, pu.locked_until > now() AS locked, cu.no AS customer_no FROM portal_users pu JOIN customers cu ON cu.id=pu.customer_id WHERE pu.company_id=$1 AND lower(pu.email)=$2', [req.company.id, email])).rows[0];
   const ok = A.verifyPassword(pw, u ? u.password_hash : DUMMY);
