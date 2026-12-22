@@ -23,6 +23,7 @@ Kunden, Angebote, Aufträge, Rechnungen und Automatisierungen für kleine Firmen
   - Artikel mit Verpackungseinheit (z. B. Karton zu 12 Gläsern), Charge und Mindesthaltbarkeit, Lagerplätze, Lager-Team.
   - Einkaufsbestellung, Wareneingang mit Einlagerung, Bestand je Platz mit „reserviert“ und „frei“.
   - Automatische Nachbestellung: Je Artikel lassen sich Meldebestand, Bestellmenge und Lieferant hinterlegen. Erreicht die verfügbare Ware (frei minus offene Aufträge plus erwartete Lieferungen) den Meldebestand, erscheint im Cockpit ein Bestellvorschlag. Erst die Freigabe legt die Einkaufsbestellung an. An den Lieferanten verschickt das System nichts, es liefert nur den fertigen Bestelltext. „Nicht nötig“ pausiert den Artikel für 7 Tage.
+  - Warnung vor ablaufender Ware: Das Cockpit meldet Chargen 30 Tage vor dem Mindesthaltbarkeitsdatum (je Artikel einstellbar), noch einmal bei 7 Tagen und wenn sie abgelaufen sind. „Gesehen“ gilt bis zur nächsten Stufe. Ausbuchen (entsorgt, gespendet, zurück an den Lieferanten) macht immer ein Mensch; jede Ausbuchung hat eine Nummer (AU-), einen Grund und steht auch in der Rückrufliste.
   - Einkaufsbestellungen lassen sich stornieren, solange kein Eingang gebucht ist.
   - Je Kundenauftrag: Ware zuteilen, Entnahme bestätigen, Lieferschein, Übergabe an den Fahrer (Abholnachweis), Zustellung bestätigen.
   - Die Auftragsverfolgung zeigt auf jeder Station, wer gehandelt hat, welche Menge wo liegt und welcher Beleg dazugehört.
@@ -228,6 +229,7 @@ Aufbau:
 | `src/nachbestellung.js` | Bestand je Artikel, Bestellvorschläge, Freigabe |
 | `src/portal.js`, `public/portal.*` | Kundenportal |
 | `src/regal.js` | Vermietete Regalplätze: Verträge, Belegung, Monatsmiete |
+| `src/ablauf.js` | Warnung vor ablaufender Ware, Ausbuchung |
 | `src/import.js`, `src/csv.js` | Aufträge einlesen, CSV |
 | `src/chatbot.js` | Website-Chatbot |
 | `src/ki-zugang.js` | KI-Zugang: Sperren, Limit, Verbrauch |

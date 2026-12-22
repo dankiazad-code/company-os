@@ -14,6 +14,7 @@ const L = require('./lager');
 const N = require('./nachbestellung');
 const M = require('./mahnung');
 const R = require('./regal');
+const X = require('./ablauf');
 const { createMusterlauf } = require('./muster');
 const besuch = require('./besuch');
 const { importOrders } = require('./import');
@@ -81,10 +82,11 @@ function setSessionCookie(req, res, token, maxAgeMs) {
 }
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const ctxOf = req => ({ company: req.company, user: req.user, ip: req.ip });
-// Vorgänge, die Bestand oder Bedarf ändern: danach in derselben Transaktion die Nachbestellung prüfen
+// Vorgänge, die Bestand oder Bedarf ändern: danach in derselben Transaktion Nachbestellung und Ablaufwarnung prüfen
 const stockTx = (req, fn) => tx(async c => {
   const ctx = ctxOf(req), r = await fn(c, ctx);
   await N.check(c, ctx);
+  await X.check(c, ctx);
   return r;
 });
 
@@ -298,7 +300,7 @@ app.post('/api/session/company', requireAuth, wrap(async (req, res) => {
 // ---------- Gesamtstand der Firma ----------
 app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
   const id = req.company.id;
-  const [services, customers, documents, lines, log, flows, outbox, auditR, stock, reorders] = await Promise.all([
+  const [services, customers, documents, lines, log, flows, outbox, auditR, stock, reorders, expiring] = await Promise.all([
     q('SELECT id, name, price, unit, position FROM services WHERE company_id=$1 ORDER BY position, name', [id]),
     q('SELECT * FROM customers WHERE company_id=$1 ORDER BY created_at DESC', [id]),
     q('SELECT * FROM documents WHERE company_id=$1 ORDER BY date DESC, no DESC', [id]),
@@ -309,7 +311,7 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
     q(`SELECT id, customer_id, document_id, flow, to_addr, subject, body, status, error, created_at, sent_at FROM outbox
         WHERE company_id=$1 ORDER BY created_at DESC LIMIT 100`, [id]),
     q('SELECT id, user_label, action, ip, created_at FROM audit_log WHERE company_id=$1 ORDER BY created_at DESC, id DESC LIMIT 300', [id]),
-    N.levels(db.pool, id), N.openList(db.pool, id),
+    N.levels(db.pool, id), N.openList(db.pool, id), X.list(db.pool, id),
   ]);
   const linesBy = new Map(documents.rows.map(d => [d.id, d.lines = []]));
   for (const l of lines.rows) linesBy.get(l.document_id)?.push(l);
@@ -323,7 +325,7 @@ app.get('/api/state', requireAuth, requireCompany, wrap(async (req, res) => {
   res.json({
     company: req.company, role: req.role, rentDue,
     services: services.rows, customers: customers.rows, documents: documents.rows,
-    billable, log: log.rows, flowsOn, outbox: outbox.rows, stock, reorders,
+    billable, log: log.rows, flowsOn, outbox: outbox.rows, stock, reorders, expiring,
     audit: ['owner', 'admin'].includes(req.role) ? auditR.rows : [],
     catalog: { presets: PRESETS, flows: FLOWS, sources: SOURCES },
     ki: req.company.ai_assistant_on && !blockedReason(req.company),
@@ -527,6 +529,9 @@ lagerPost('/api/lager/purchase-orders/:id/cancel', (c, ctx, id) => L.cancelPurch
 lagerPost('/api/lager/articles/:id/reorder', (c, ctx, id, b) => N.setRule(c, ctx, id, b));
 lagerPost('/api/lager/reorders/:id/release', (c, ctx, id, b) => N.release(c, ctx, id, b));
 lagerPost('/api/lager/reorders/:id/reject', (c, ctx, id) => N.reject(c, ctx, id));
+lagerPost('/api/lager/articles/:id/warn-days', (c, ctx, id, b) => X.setWarnDays(c, ctx, id, b));
+lagerPost('/api/lager/expiry/seen', (c, ctx, _, b) => X.seen(c, ctx, b));
+lagerPost('/api/lager/expiry/write-off', (c, ctx, _, b) => X.writeOff(c, ctx, b));
 lagerPost('/api/lager/purchase-orders/:id/receive', (c, ctx, id, b) => L.receive(c, ctx, id, b));
 lagerPost('/api/lager/orders/:id', (c, ctx, id, b) => L.setOrderArticle(c, ctx, id, b).then(() => ({ message: 'Lieferangaben gespeichert.' })));
 lagerPost('/api/lager/orders/:id/allocate', (c, ctx, id, b) => L.allocate(c, ctx, id, b));

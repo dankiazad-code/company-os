@@ -56,6 +56,7 @@ const FLOWS = [
   { id: 9, name: 'Steuerberater-Export', trig: 'Klick auf Monatsexport', act: 'Rechnungsliste als CSV für die Kanzlei' },
   { id: 10, name: 'Wochenüberblick', trig: 'Immer aktuell im Cockpit', act: 'Umsatz, offene Posten, neue Anfragen der Woche' },
   { id: 11, name: 'Nachbestellung vorschlagen', trig: 'Verfügbare Ware erreicht den eingestellten Meldebestand', act: 'Bestellvorschlag mit Menge und Lieferant, wartet auf deine Freigabe' },
+  { id: 12, name: 'Vor Ablauf warnen', trig: 'Mindesthaltbarkeit einer Charge läuft bald ab', act: 'Warnung im Cockpit: ab 30 Tagen (je Artikel einstellbar), noch einmal bei 7 Tagen und bei abgelaufener Ware' },
   { id: 15, name: 'Regalmiete vorbereiten', trig: 'Neuer Monat beginnt und Regalplätze sind vermietet', act: 'Mietrechnung je Mieter ausrechnen, wartet auf deine Freigabe' },
 ];
 
